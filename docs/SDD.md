@@ -64,7 +64,8 @@ Key decisions:
 | `lib/sessions.js` | Pure session/section helpers: `contextUsed`, `contextMeter`, `normalizeSession`, `pickOrchestrator`, `parseGitStatus`, `agentState`, `deriveSections`. |
 | `lib/bridge.js` | Bridge discovery file (`~/.agent-deck/bridge.json`) read/write/remove. |
 | `lib/mission-server.js` | Dependency-free loopback HTTP server for the bridge, board, swarm, action and optional SSE routes. No `vscode` import. |
-| `plugin/agent-deck-swarm/index.js` | OpenCode plugin: four tools, bridge client, session/event observation, context-usage measurement, debounced session feed. |
+| `plugin/agent-deck-swarm/index.js` | OpenCode server plugin part: four tools, bridge client, session/event observation, context-usage measurement, debounced session feed. |
+| `plugin/agent-deck-swarm/tui.tsx` | OpenCode TUI plugin part: renders the Agent Deck block and sections inside OpenCode's own sidebar (`sidebar.content` slot), log/board dialogs, new-agent flow, command palette entries. |
 | `commands/plan.md`, `commands/teamwork.md` | OpenCode slash-command templates copied to `~/.config/opencode/commands/` by `installSwarmPlugin` (`/plan` plans only; `/teamwork` activates the swarm). |
 | `media/main.js`, `media/style.css` | Sidebar webview: orchestrator card, countdown, quick actions, grouped sections, idle screen, board/log/new-agent/customize modals, toast, timers. |
 | `docs/SRS.md`, `docs/SDD.md`, `docs/SSE.md` | Requirements, design, bridge/UI contract. |
@@ -284,8 +285,15 @@ foot line from these numbers; `estimated` adds the `est.` tag.
 - **Every route** requires the token (`x-agent-deck-token` header or `?token=`, constant
   time); missing/wrong → `403`. There are no static assets; unknown routes and `/` → `404`.
 - Routes: `/api/bridge/ping` (and legacy `/api/swarm/ping`), `/api/bridge/state`,
+  `/api/bridge/sidebar`, `/api/bridge/log?id=`, `POST /api/bridge/open`,
   `POST /api/bridge/sessions`, `/api/events`, `/api/agent`, `/api/diff`, `/api/board`
   GET/POST, `POST /api/swarm`, `POST /api/swarm/wait`, `POST /api/action`.
+  `/api/bridge/sidebar` returns the compact `bridgeSidebar()` snapshot (orchestrator,
+  derived sections, modified files with base, agents, counts, swarm/folders/presets/
+  config, `hasContent`); `/api/bridge/log` returns the agent's log tail (≤ 120,000 chars)
+  or 404; `/api/bridge/open` calls `openFile({path, base})` (opens beside the editor) or
+  `openExternalUrl({url})` (http/https only) and returns `{ok, path|url}` or
+  `{ok:false, error}`.
 - JSON body limits: 768 KB for the session feed, 64 KB for other posts. `400` invalid
   JSON/non-object, `413` too large, `500` unexpected.
 - `/api/action` responds `{ok:true}` immediately and lets the manager report results
@@ -426,12 +434,45 @@ all visible sections — including empty ones at count `0`.
   so multiple plugin instances do not overwrite each other. The feed snapshots at most 40
   sessions (`files` 40, `links` 12, `skills` 10, `questions` 6).
 
+- **OpenCode TUI plugin part** — `plugin/agent-deck-swarm/tui.tsx` is auto-loaded beside
+  `index.js` as the TUI part (`Plugin.define({ id: "agent-deck.tui", setup(context) })`).
+  - **Polling** — every 2 s reads `~/.agent-deck/bridge.json` (or `AGENT_DECK_BRIDGE_FILE`)
+    and calls `GET /api/bridge/sidebar` with `x-agent-deck-token`; keeps `data` and `error`
+    Solid signals. Errors show `Offline — open the Agent Deck sidebar in VS Code to
+    connect.` instead of stale data.
+  - **Slot** — `context.ui.slot({ append: "sidebar.content", render })` renders
+    `AgentDeckSidebar` below OpenCode's built-in sidebar sections: header (title, status
+    dot, `live`/`offline`, `+ New`, `⋯`), orchestrator line (title, status dot, model and
+    remaining tokens), then each visible section (same order, glyphs, caps 5/4 and
+    empty-state lines as the VS Code sidebar) with zero-count rows, rows and
+    `See all N`/`Show less`.
+  - **State** — `context.storage.store("agent-deck", { initial: { hidden: [], seeAll: [] } })`
+    persists hidden sections and expanded sections across TUI restarts.
+  - **Menus** — `context.ui.dialog.select` drives the per-section `⋯` menu (Hide section /
+    See all N / Show less / Customize sections…); Customize loops over all 11 sections in
+    checklist order plus Reset to defaults.
+  - **Rows** — subagent/background rows open the agent log dialog (`GET /api/bridge/log`,
+    scrollbox with ↑/↓/PgUp/PgDn/Home/End) or navigate to an observed child session;
+    artifact/document/upload/modified-file rows call `POST /api/bridge/open` with the
+    workspace base so VS Code opens the file beside the editor; links/PRs call
+    `/api/bridge/open {url}`; goals/questions/skills render as text rows.
+  - **New agent** — `+ New` runs prompt (task) → select (role preset) → select (folder) →
+    confirm (worktree for git folders) and calls `POST /api/action {type:"spawnAgent"}`;
+    the bridge's `spawnAgent` validates and queues the worker.
+  - **Board dialog** — `context.ui.dialog.show` with `GET /api/board?limit=60`; `p` prompts
+    and posts through `POST /api/action {type:"postBoard"}`.
+  - **Commands** — `context.keymap.layer` registers palette entries **Agent Deck: New
+    agent**, **Agent Deck: Customize sections**, **Agent Deck: Swarm board** (plus slash
+    `/agent-deck`, `/swarm-board`).
+  - **Debug** — with `AGENT_DECK_TUI_DEBUG=1` or `~/.agent-deck/tui-debug.flag`, traces go
+    to `~/.agent-deck/tui-debug.log`.
+
 ### 10.1 OpenCode slash commands
 
 `commands/plan.md` and `commands/teamwork.md` are OpenCode command templates (Markdown with
 YAML frontmatter; body is the prompt, `$ARGUMENTS` is the operator's text).
-`installSwarmPlugin(context)` copies `plugin/agent-deck-swarm/{index.js,README.md}` to
-`~/.config/opencode/plugins/agent-deck-swarm/` and `commands/{plan,teamwork}.md` to
+`installSwarmPlugin(context)` copies `plugin/agent-deck-swarm/{index.js,tui.tsx,README.md}`
+to `~/.config/opencode/plugins/agent-deck-swarm/` and `commands/{plan,teamwork}.md` to
 `~/.config/opencode/commands/`, returning `{ pluginDir, commandsDir, commands }`.
 
 - `/plan <goal>` — `agent: plan`; may read `swarm status` if the tool exists, then returns a
@@ -453,7 +494,8 @@ YAML frontmatter; body is the prompt, `$ARGUMENTS` is the operator's text).
 | Stop running agent with queued chat | On `stopAgent` the queue is dropped immediately (one notice/log); the exit handler's later drop is a no-op. |
 | Turn fails with queued chat | Queue dropped and logged in the close handler before status becomes `failed`. |
 | Stale `running`/`queued` agent after restart | Loaded as `interrupted` with an error message; `queuedMessages` cleared. |
-| Bridge file missing/stale | Plugin reports a clear message; reopening Agent Deck rewrites it. Invalid token → `403`. |
+| Bridge file missing/stale | Plugin reports a clear message; reopening Agent Deck rewrites it. Invalid token → `403`. The TUI sidebar shows `Offline — open the Agent Deck sidebar in VS Code to connect.` and keeps polling. |
+| TUI sidebar row opened but VS Code rejects file/URL | `/api/bridge/open` returns `{ok:false, error}`; the TUI shows an error toast. `openFile` still toasts in VS Code for local sidebar clicks. |
 | Feed with invalid JSON/oversized body | `400`/`413`; previous feed snapshot remains. |
 | Feed disappears | Pruned after 15 min; `bridge.alive` false after 60 s; maintenance push updates the UI. |
 | No orchestrator observed | Missing-orchestrator card with Install plugin; agent sessions still render. |
@@ -481,6 +523,8 @@ YAML frontmatter; body is the prompt, `$ARGUMENTS` is the operator's text).
 - **Integration (`test/integration.js`)** — real `AgentManager` + `MissionServer` + fake
   opencode: bridge-only route assertions (`403`, `/` 404, `/mission.*` gone, ping protocol
   2, feed validation), bridge session feed → orchestrator/context/sections/git status,
+  `/api/bridge/sidebar` compact snapshot (sections, modified files, presets, folders),
+  `/api/bridge/log` + 404, `POST /api/bridge/open` (file beside editor + URL + validation),
   feed replacement/merge, timeline/diff endpoints, folder browse round-trip, queued chat
   FIFO auto follow-up on the same session, cancel, queue promotion, queued-chat drops,
   stop kills the process tree, cancel queued agent, subagent nesting/inheritance/depth

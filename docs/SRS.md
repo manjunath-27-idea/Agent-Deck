@@ -98,11 +98,22 @@ This document states **what** the product must do. Companion documents:
   breakdown, `agent: plan`, no workers deployed) and `/teamwork` (activate Agent Deck:
   deploy and coordinate the swarm for `$ARGUMENTS`); **Agent Deck: Install OpenCode Swarm
   Plugin** shall copy both to `~/.config/opencode/commands/` next to the plugin folder.
+- **FR-09** The plugin folder shall include a TUI part (`tui.tsx`) that renders Agent Deck
+  **inside OpenCode's own TUI sidebar** (`sidebar.content` slot) — header (`◈ Agent Deck`,
+  status dot, `+ New`, `⋯`), orchestrator line, and all 11 sections with counts, empty-state
+  lines, per-section `⋯` menu, clickable rows and See all/Show less. It polls
+  `GET /api/bridge/sidebar` every 2 s, opens agent logs via `GET /api/bridge/log?id=` in a
+  TUI dialog, opens files via `POST /api/bridge/open` (beside the VS Code editor) and URLs
+  in the browser, deploys agents via `POST /api/action {type:"spawnAgent"}`, posts/reads the
+  board via `/api/board`, persists hidden/see-all state in the TUI plugin store, and
+  registers command palette entries **Agent Deck: New agent**, **Customize sections** and
+  **Swarm board**. When the bridge is offline it shows an offline line instead of data.
 
 ### 5.2 Sidebar shell and idle state
 
-- **FR-10** The only Agent Deck UI shall be the `agentDeck.view` webview in the VS Code
-  Activity Bar. The loopback server shall serve no HTML/JS/CSS and `GET /` shall return 404.
+- **FR-10** The Agent Deck UI shall consist of the `agentDeck.view` webview in the VS Code
+  Activity Bar and the Agent Deck block inside OpenCode's own TUI sidebar (FR-09). The
+  loopback server shall serve no HTML/JS/CSS and `GET /` shall return 404.
 - **FR-11** The header shall show the Agent Deck mark, title, a status subtitle
   (idle / orchestrator working / counts) and the top actions `＋ New` and the board button.
 - **FR-12** With no agents, no observed sessions and no feed, the sidebar shall show the
@@ -255,6 +266,7 @@ This document states **what** the product must do. Companion documents:
 | AC-14 | Given a missing `opencode` executable, then a warning banner with Settings appears and deploy attempts fail with the CLI error. |
 | AC-15 | Given **Agent Deck: Install OpenCode Swarm Plugin** is run, then `plan.md` and `teamwork.md` exist in `~/.config/opencode/commands/` and OpenCode lists `/plan` and `/teamwork`; `/teamwork <goal>` tells the session to use the `swarm` tools, and `/plan <goal>` plans without deploying workers. |
 | AC-16 | Given an observed session where nothing has been created yet, then all 11 sections render with count `0` and an empty-state line; opening Artifacts' `⋯` menu and choosing **Hide section** removes the section and shows `1 hidden`; with 2 artifacts, both list under Artifacts and clicking one opens the file beside the active editor (`ViewColumn.Beside`). |
+| AC-17 | Given OpenCode 2.5.1+ with the plugin installed and the Agent Deck extension running, then OpenCode's own TUI sidebar shows the Agent Deck block with the orchestrator line and all 11 sections (zero-count ones included); clicking a subagent opens its log dialog, clicking a file opens it in VS Code beside the editor, `+ New` deploys a worker, and hiding a section from `⋯` persists across TUI restarts. |
 
 ## 9. Risks and mitigations
 
@@ -262,7 +274,7 @@ This document states **what** the product must do. Companion documents:
 | --- | --- |
 | 4 GB RAM thrash when multiple workers compile | Default concurrency 1; FIFO queue; each worker is a separate process the operator can stop. |
 | Orchestrator context fills up | Tokens-left countdown with warn/crit levels and compaction trigger; workers report on the board instead of into the orchestrator's context. |
-| opencode CLI/plugin API changes | Plugin tool surface isolated in `plugin/agent-deck-swarm/index.js`; raw JSONL retained for diagnosis; session feed fields are sanitized in `lib/sessions.js`. |
+| opencode CLI/plugin API changes | Plugin tool surface isolated in `plugin/agent-deck-swarm/index.js`; TUI surface isolated in `plugin/agent-deck-swarm/tui.tsx`; raw JSONL retained for diagnosis; session feed fields are sanitized in `lib/sessions.js`. |
 | Agent output contains HTML/scripts | All dynamic text escaped in the sidebar; links restricted to `http(s)`; no browser UI to inject into. |
 | Localhost server exposure | Loopback bind, token on every route, no CORS headers, ephemeral port, no static assets. |
 | Stale bridge file after a crash | The plugin reports a stale/invalid bridge file; reopening Agent Deck rewrites it; the file is removed on clean shutdown. |

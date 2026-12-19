@@ -497,6 +497,120 @@ class AgentManager {
     };
   }
 
+  /**
+   * `GET /api/bridge/sidebar` — compact state rendered inside the OpenCode TUI
+   * sidebar by the plugin's `tui.tsx` part. Same derived sections as the VS Code
+   * sidebar, without the bulky session/board payloads.
+   */
+  bridgeSidebar() {
+    const snap = this.getSnapshot();
+    const cut = (value, max) => String(value == null ? '' : value).slice(0, max);
+    const o = snap.orchestrator;
+    const agents = snap.agents.map((a) => ({
+      id: a.id,
+      title: cut(a.title, 120),
+      role: a.role,
+      roleLabel: a.roleLabel,
+      roleGlyph: a.roleGlyph,
+      roleColor: a.roleColor,
+      status: a.status,
+      state: sessionsLib.agentState(a),
+      model: a.model,
+      swarm: a.swarm ? a.swarm.name : null,
+      hasLog: a.hasLog,
+      sessionID: a.sessionID || null,
+      context: a.context || null,
+    }));
+    return {
+      ok: true,
+      protocol: 2,
+      alive: snap.bridge.alive,
+      lastFeedAt: snap.bridge.lastFeedAt,
+      at: Date.now(),
+      hasContent: Boolean(o) || agents.length > 0 || (Array.isArray(snap.sessions) && snap.sessions.length > 0),
+      orchestrator: o
+        ? {
+            sessionID: o.sessionID,
+            title: o.title,
+            directory: o.directory,
+            status: o.status,
+            outcome: o.outcome,
+            model: o.model,
+            modelName: o.modelName,
+            context: o.context || null,
+            steps: o.steps || 0,
+            compacted: Boolean(o.compacted),
+            usedSwarm: Boolean(o.usedSwarm),
+            updatedAt: o.updatedAt || null,
+          }
+        : null,
+      sections: snap.sections,
+      modifiedFiles: (snap.git.files || []).map((f) => ({
+        path: f.path,
+        name: sessionsLib.basenameOf(f.path),
+        status: f.status || '?',
+        base: snap.git.dir || '',
+      })),
+      git: { dir: snap.git.dir || '', at: snap.git.at || null },
+      agents,
+      counts: snap.counts,
+      swarm: {
+        title: snap.swarm.title,
+        head: snap.swarm.head,
+        count: snap.swarm.count,
+        activeWorkers: snap.swarm.activeWorkers,
+        waitingWorkers: snap.swarm.waitingWorkers,
+      },
+      folders: (snap.folders || []).map((f) => ({ name: f.name, path: f.path, isGit: Boolean(f.isGit) })),
+      presets: (snap.presets || []).map((p) => ({
+        id: p.id,
+        label: p.label,
+        glyph: p.glyph,
+        color: p.color,
+        tagline: p.tagline,
+      })),
+      config: {
+        defaultModel: snap.config.defaultModel,
+        isolateByDefault: snap.config.isolateByDefault,
+        maxParallel: snap.config.maxParallel,
+      },
+    };
+  }
+
+  /** `GET /api/bridge/log` — agent log text for the OpenCode TUI log viewer. */
+  bridgeLog(id) {
+    const aid = String(id || '');
+    const agent = this.agents.find((a) => a.id === aid);
+    if (!agent) return null;
+    const raw = this.readLog(aid);
+    const log = raw.length > 120000 ? raw.slice(raw.length - 120000) : raw;
+    return {
+      ok: true,
+      id: aid,
+      title: agent.title || aid,
+      status: agent.status || '',
+      truncated: raw.length > log.length,
+      log,
+    };
+  }
+
+  /**
+   * `POST /api/bridge/open` — open a workspace file beside the editor or an
+   * external http(s) URL, triggered from the OpenCode TUI sidebar.
+   */
+  async bridgeOpen(body) {
+    const b = body && typeof body === 'object' ? body : {};
+    const url = typeof b.url === 'string' ? b.url.trim() : '';
+    if (url) {
+      const res = await this.openExternalUrl(url);
+      if (res && res.ok === false) return res;
+      return { ok: true, url };
+    }
+    const raw = typeof b.path === 'string' ? b.path.trim() : '';
+    if (!raw) return { ok: false, error: 'Missing file path.' };
+    return this.openFile(raw, typeof b.base === 'string' ? b.base : '');
+  }
+
   scheduleGitRefresh(force) {
     if (this.gitTimer || this.gitBusy) return;
     const wait = force ? 0 : Math.max(800, 5000 - (Date.now() - this.gitAt));
@@ -853,7 +967,7 @@ class AgentManager {
   /** Open a workspace-relative (or absolute) file from the sidebar sections. */
   async openFile(relPath, baseDir) {
     const raw = String(relPath || '').trim();
-    if (!raw) return;
+    if (!raw) return { ok: false, error: 'Missing file path.' };
     const candidates = [];
     if (path.isAbsolute(raw)) candidates.push(raw);
     const bases = [];
@@ -871,23 +985,34 @@ class AgentManager {
       }
     });
     if (!abs) {
-      this.toast('error', `File not found: ${raw}`);
-      return;
+      const error = `File not found: ${raw}`;
+      this.toast('error', error);
+      return { ok: false, error };
     }
     // Open beside the current editor group so the Agent Deck sidebar stays in view.
     const options = { preview: true };
     const beside = vscode.ViewColumn && vscode.ViewColumn.Beside;
     if (beside !== undefined) options.viewColumn = beside;
-    await vscode.window.showTextDocument(vscode.Uri.file(abs), options);
+    try {
+      await vscode.window.showTextDocument(vscode.Uri.file(abs), options);
+      return { ok: true, path: abs };
+    } catch (err) {
+      const error = String((err && err.message) || err);
+      this.toast('error', error);
+      return { ok: false, error };
+    }
   }
 
   async openExternalUrl(url) {
     const u = String(url || '').trim();
-    if (!/^https?:\/\//i.test(u)) return;
+    if (!/^https?:\/\//i.test(u)) return { ok: false, error: 'Only http(s) URLs can be opened.' };
     try {
       await vscode.env.openExternal(vscode.Uri.parse(u));
-    } catch (e) {
-      /* ignore */
+      return { ok: true, url: u };
+    } catch (err) {
+      const error = String((err && err.message) || err);
+      this.toast('error', error);
+      return { ok: false, error };
     }
   }
 
@@ -2601,7 +2726,7 @@ function installSwarmPlugin(context) {
     throw new Error('Swarm plugin files are missing from this Agent Deck build.');
   }
   fs.mkdirSync(destDir, { recursive: true });
-  for (const name of ['index.js', 'README.md']) {
+  for (const name of ['index.js', 'tui.tsx', 'README.md']) {
     const src = path.join(srcDir, name);
     if (fs.existsSync(src)) fs.copyFileSync(src, path.join(destDir, name));
   }

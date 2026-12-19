@@ -572,7 +572,64 @@ async function main() {
     assert.strictEqual(openExternalCalls.length, beforeExt + 1);
     assert.strictEqual(openExternalCalls[openExternalCalls.length - 1].toString(), 'https://github.com/acme/repo/pull/42');
 
+    // ---------------- 1c. Bridge routes used by the OpenCode TUI sidebar (plugin tui.tsx)
+    {
+      const unauth = await httpGet('/api/bridge/sidebar');
+      assert.strictEqual(unauth.status, 403, 'bridge sidebar route requires the token');
+      const sbRes = await httpGet('/api/bridge/sidebar', { headers: { 'x-agent-deck-token': tok } });
+      assert.strictEqual(sbRes.status, 200);
+      const sb = sbRes.json;
+      assert.strictEqual(sb.ok, true);
+      assert.strictEqual(sb.protocol, 2);
+      assert.strictEqual(sb.alive, true);
+      assert.strictEqual(sb.hasContent, true);
+      assert.strictEqual(sb.orchestrator.sessionID, 'ses_orch');
+      assert.strictEqual(sb.orchestrator.title, 'Ship the auth fix');
+      assert.ok(sb.sections && typeof sb.sections === 'object');
+      for (const key of ['artifacts', 'documents', 'uploads', 'links', 'pullRequests', 'skills', 'questions', 'goals', 'subagents', 'backgroundTasks']) {
+        assert.ok(Array.isArray(sb.sections[key]), 'sidebar sections.' + key + ' must be an array');
+      }
+      assert.ok(Array.isArray(sb.agents));
+      assert.ok(sb.modifiedFiles.some((f) => f.path === 'README.md' && f.status === 'M' && f.name === 'README.md' && typeof f.base === 'string'));
+      assert.ok(Array.isArray(sb.presets) && sb.presets.length >= 8 && sb.presets[0].id && sb.presets[0].label);
+      assert.ok(Array.isArray(sb.folders) && sb.folders.some((f) => sessionsLib.normDir(f.path) === sessionsLib.normDir(repoDir)));
+      assert.ok(sb.config && typeof sb.config.isolateByDefault === 'boolean' && typeof sb.config.maxParallel === 'number');
+      assert.strictEqual((await httpGet('/api/bridge/log?id=missing&token=' + tok)).status, 404);
+
+      // POST /api/bridge/open — file beside the editor, URL in browser, invalid input rejected.
+      const postOpen = async (body) => {
+        const r = await fetch(baseUrl + '/api/bridge/open', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-agent-deck-token': tok },
+          body: JSON.stringify(body),
+        });
+        return { status: r.status, json: await r.json() };
+      };
+      const beforeOpenDocs = shownDocs.length;
+      const openDoc = await postOpen({ path: 'notes.md', base: repoDir });
+      assert.strictEqual(openDoc.status, 200);
+      assert.strictEqual(openDoc.json.ok, true);
+      assert.strictEqual(openDoc.json.path, path.join(repoDir, 'notes.md'));
+      assert.strictEqual(shownDocs.length, beforeOpenDocs + 1);
+      assert.deepStrictEqual(shownDocOptions[shownDocOptions.length - 1], { preview: true, viewColumn: -2 });
+      const openMissing = await postOpen({ path: 'nope.md', base: repoDir });
+      assert.strictEqual(openMissing.json.ok, false);
+      assert.match(openMissing.json.error, /File not found/);
+      assert.strictEqual(shownDocs.length, beforeOpenDocs + 1);
+      const beforeOpenExt = openExternalCalls.length;
+      const openBadUrl = await postOpen({ url: 'javascript:alert(1)' });
+      assert.strictEqual(openBadUrl.json.ok, false);
+      assert.strictEqual(openExternalCalls.length, beforeOpenExt);
+      const openUrl = await postOpen({ url: 'https://opencode.ai/docs' });
+      assert.strictEqual(openUrl.json.ok, true);
+      assert.strictEqual(openExternalCalls.length, beforeOpenExt + 1);
+      assert.strictEqual(openExternalCalls[openExternalCalls.length - 1].toString(), 'https://opencode.ai/docs');
+      const openEmpty = await postOpen({});
+      assert.strictEqual(openEmpty.json.ok, false);
+    }
+
     console.log('  ok  bridge session feed → orchestrator, token countdown, sections, git, openFile/openExternal');
+    console.log('  ok  bridge TUI routes → sidebar snapshot, log, open file beside editor / URL');
   }
 
   // ---------------- 2. SSE stream
@@ -600,6 +657,18 @@ async function main() {
     assert.strictEqual(agent.turns, 1);
     assert.deepStrictEqual(agent.tokens, { input: 1200, output: 300, reasoning: 40, cacheRead: 800 });
     assert.ok(Math.abs(agent.cost - 0.0123) < 1e-9, 'cost not accumulated: ' + agent.cost);
+
+    // GET /api/bridge/log — log tail for the OpenCode TUI log dialog.
+    {
+      const logRes = await httpGet('/api/bridge/log?id=' + encodeURIComponent(agent.id) + '&token=' + serverInfo.token);
+      assert.strictEqual(logRes.status, 200);
+      assert.strictEqual(logRes.json.ok, true);
+      assert.strictEqual(logRes.json.id, agent.id);
+      assert.strictEqual(logRes.json.title, 'root-write');
+      assert.strictEqual(logRes.json.truncated, false);
+      assert.ok(logRes.json.log.length > 0, 'agent log must not be empty');
+      assert.strictEqual((await httpGet('/api/bridge/log?id=' + encodeURIComponent(agent.id))).status, 403);
+    }
 
     const d = (await httpGet('/api/agent?id=' + agent.id + '&token=' + serverInfo.token)).json;
     assert.strictEqual(d.id, agent.id);

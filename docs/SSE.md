@@ -73,6 +73,9 @@ All routes below require the token.
 | --- | --- | --- |
 | `GET` | `/api/bridge/ping` | Liveness + protocol version (`/api/swarm/ping` is the legacy alias). |
 | `GET` | `/api/bridge/state` | Last merged session feeds + orchestrator + git summary. |
+| `GET` | `/api/bridge/sidebar` | Compact snapshot polled by the OpenCode TUI sidebar (sections, orchestrator, modified files, agents, presets, folders). |
+| `GET` | `/api/bridge/log?id=` | Agent log tail for the OpenCode TUI log dialog (404 when the agent is unknown). |
+| `POST` | `/api/bridge/open` | Open `{ path, base }` in VS Code beside the editor, or `{ url }` (http/https) in the OS browser. |
 | `POST` | `/api/bridge/sessions` | Live session snapshot pushed by the plugin. |
 | `GET` | `/api/agent?id=` | Agent detail: summary + timeline events + queued messages + children. |
 | `GET` | `/api/diff?id=` | Read-only git status + diff for the agent's folder/worktree. |
@@ -141,6 +144,63 @@ Behaviour:
   "git": { "files": [ { "path": "src/auth.ts", "status": "M" } ], "dir": "C:\\work\\app", "at": 1766000000000 }
 }
 ```
+
+### 3.3.1 `GET /api/bridge/sidebar`
+
+Compact state for the OpenCode TUI plugin (`plugin/agent-deck-swarm/tui.tsx`), polled every
+2 s. Derived from the same snapshot as the VS Code sidebar:
+
+```jsonc
+{
+  "ok": true,
+  "protocol": 2,
+  "alive": true,
+  "lastFeedAt": 1766000000000,
+  "at": 1766000002000,
+  "hasContent": true,
+  "orchestrator": { "sessionID": "ses_…", "title": "…", "directory": "C:\\work\\app", "status": "busy",
+                    "outcome": null, "model": { /* … */ }, "modelName": "…", "context": { /* contextMeter */ },
+                    "steps": 12, "compacted": false, "usedSwarm": true, "updatedAt": 1766000000000 },
+  "sections": {
+    "artifacts": [ /* file rows */ ], "documents": [ /* … */ ], "uploads": [ /* … */ ],
+    "links": [ /* { url, source } */ ], "pullRequests": [ /* … */ ], "skills": [ /* … */ ],
+    "questions": [ /* { text, source } */ ], "goals": [ /* { text, source } */ ],
+    "subagents": [ /* workers + observed child sessions */ ], "backgroundTasks": [ /* … */ ]
+  },
+  "modifiedFiles": [ { "path": "README.md", "name": "README.md", "status": "M", "base": "C:\\work\\app" } ],
+  "git": { "dir": "C:\\work\\app", "at": 1766000000000 },
+  "agents": [ { "id": "…", "title": "…", "role": "feature", "roleLabel": "…", "roleGlyph": "…",
+                "roleColor": "…", "status": "running", "state": "active", "model": "…",
+                "swarm": "swarm", "hasLog": true, "sessionID": "ses_…", "context": { /* … */ } } ],
+  "counts": { "running": 1, "queued": 0, "total": 2 },
+  "swarm": { "title": "…", "head": 4, "count": 3, "activeWorkers": 1, "waitingWorkers": 0 },
+  "folders": [ { "name": "app", "path": "C:\\work\\app", "isGit": true } ],
+  "presets": [ { "id": "feature", "label": "Feature Builder", "glyph": "…", "color": "…", "tagline": "…" } ],
+  "config": { "defaultModel": "", "isolateByDefault": true, "maxParallel": 1 }
+}
+```
+
+Long strings in agent titles are capped at 120 characters. Unknown fields are ignored by
+the TUI plugin.
+
+### 3.3.2 `GET /api/bridge/log?id=<agentId>`
+
+Returns `{ ok: true, id, title, status, truncated, log }` where `log` is the agent's raw
+log text (latest 120,000 characters; `truncated` is true when older text was dropped).
+Unknown agents return `404 { "error": "Agent not found" }`.
+
+### 3.3.3 `POST /api/bridge/open`
+
+Body (≤ 16 KB):
+
+- `{ "url": "https://github.com/…" }` — only `http(s)` URLs; opens in the OS browser.
+- `{ "path": "src/auth.ts", "base": "C:\\work\\app" }` — resolves like the VS Code sidebar
+  (`base`, then workspace/orchestrator folders) and opens the file in VS Code **beside the
+  active editor** (`preview: true`, `ViewColumn.Beside`).
+
+Response: `{ "ok": true, "path": "<absolute path>" }` or `{ "ok": true, "url": "…" }`;
+`{ "ok": false, "error": "…" }` for missing/escaping files or rejected URLs; `400` for
+invalid JSON; `413` for an oversized body.
 
 ### 3.4 `POST /api/swarm`
 
@@ -407,7 +467,33 @@ OpenCode session/events          Plugin                          MissionServer  
         │                           │                                  │                        │ gauge 26 %
 ```
 
-## 9. Versioning and compatibility
+## 9. OpenCode TUI sidebar (plugin `tui.tsx`)
+
+OpenCode 2.5.1+ loads `tui.tsx` beside `index.js` as the plugin's TUI part. It uses
+`Plugin.define({ id: "agent-deck.tui", setup(context) })` and:
+
+- polls `GET /api/bridge/sidebar` every 2 s (token from `~/.agent-deck/bridge.json`,
+  `x-agent-deck-token`), showing an offline line when the bridge is missing/closed;
+- appends a `<box>` to the `sidebar.content` slot (rendered under OpenCode's built-in
+  sidebar sections and before `sidebar.footer`): header `◈ Agent Deck ● live + New ⋯`,
+  orchestrator line (title, status dot, model, tokens left), then each non-hidden
+  section in the same order/glyphs/caps/empty-state text as the VS Code sidebar;
+- per-section `⋯` opens `context.ui.dialog.select` with **Hide section**, **See all N /
+  Show less** (when overflowing) and **Customize sections…** (toggle list + reset);
+  visibility and expansion persist via `context.storage.store("agent-deck", { initial:
+  { hidden: [], seeAll: [] } })`;
+- subagent/background rows open the agent log dialog (`GET /api/bridge/log`, scrollbox)
+  or navigate to the observed child session; artifact/document/upload/modified-file rows
+  call `POST /api/bridge/open` (`{path, base}`); links/PRs call `POST /api/bridge/open`
+  (`{url}`); goals/questions/skills are text rows;
+- `+ New` and the palette command **Agent Deck: New agent** run prompt (task) → select
+  (role preset) → select (folder) → confirm (worktree on git folders), then
+  `POST /api/action { type: "spawnAgent", payload: { title: "", task, role, folder, isolate } }`;
+- **Agent Deck: Swarm board** / `/swarm-board` opens a board dialog (`GET /api/board`,
+  `p` posts via `POST /api/action { type: "postBoard", text }`); **Customize sections**
+  opens the checklist.
+
+## 10. Versioning and compatibility
 
 - Contract version is **2.0** (`protocol: 2`). The plugin and extension both send
   `protocol: 2`; `/api/bridge/ping` and `/api/swarm/ping` report it.
@@ -419,3 +505,6 @@ OpenCode session/events          Plugin                          MissionServer  
   and back-compat.
 - The browser Mission Control document and static assets (`mission.html`, `mission.js`,
   `mission.css`) were removed; requesting them returns `404`.
+- The OpenCode TUI plugin part (`tui.tsx`) is additive: it only consumes the routes in
+  section 3 plus `/api/action` and `/api/board`; removing it leaves the VS Code sidebar and
+  the orchestrator tools unaffected.
