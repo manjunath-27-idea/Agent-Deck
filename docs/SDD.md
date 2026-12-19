@@ -341,8 +341,15 @@ bridge liveness.
 
 ### 9.3 Sections and rows
 
-`SECTION_DEFS` fixes the order and glyphs. `renderSections()` skips hidden/empty sections,
-caps rows at 5 (subagents) or 4, and adds `See all N` / `Show less`. Row builders:
+`SECTION_DEFS` fixes the order, glyphs and empty-state lines. `renderSections()` skips
+only sections hidden by the operator (`ui.sections[id] === false`); every visible section
+renders even with `0` items (`.sec-count.zero` + `.sec-empty` line). It caps rows at 5
+(subagents) or 4, and adds `See all N` / `Show less` when there are more. Each
+`.sec-head` also has a `⋯` button (`.sec-more`, `data-action="section-menu"`) that opens
+`.sec-menu` with **Hide section**, **See all N** / **Show less** (when overflowing) and
+**Customize sections…**; outside click or Escape closes it, and **Hide section** sets
+`ui.sections[id] = false`, persists via `vscode.setState`, re-renders and updates the
+`N hidden` badge. Row builders:
 
 - `subagentRowHtml` — glyph by state, label (`@name` for swarm workers), role tag, activity
   subline, elapsed time, token chip, Stop/Log mini actions; observed child sessions render
@@ -350,7 +357,10 @@ caps rows at 5 (subagents) or 4, and adds `See all N` / `Show less`. Row builder
 - `backgroundRowHtml` — active/queued activity + elapsed.
 - `simpleTextRowHtml` — goals, questions, skills.
 - `fileRowHtml` / `modifiedFileRowHtml` — clickable `openFile` rows; modified files show
-  `M/U/A/D/R` chips from real git status.
+  `M/U/A/D/R` chips from real git status. `AgentManager.openFile` resolves the path against
+  the base/workspace/orchestrator folders and opens it with
+  `showTextDocument(uri, { preview: true, viewColumn: ViewColumn.Beside })` so the file
+  appears beside the current editor; a missing file toasts `File not found: <path>`.
 - `linkRowHtml` — external links/PRs with `↗`; only `http(s)` are actionable.
 
 All dynamic text goes through `esc()`; URLs are validated again before posting
@@ -359,9 +369,11 @@ All dynamic text goes through `esc()`; URLs are validated again before posting
 ### 9.4 Idle screen
 
 When there are no agents, sessions or orchestrator, `renderSections()` hides the
-orchestrator/sections, shows `#idle` with the brand mark, opencode-style copy, **Swarm
+orchestrator/sections and shows `#idle` with the brand mark, opencode-style copy, **Swarm
 board**, **Install swarm plugin**, **Refresh**, and a bridge dot/line
-(`Bridge idle/live — …`). Quick actions remain available but `Stop all` is disabled.
+(`Bridge idle/live — …`). Quick actions remain available but `Stop all` is disabled. As
+soon as a session is observed, the idle screen is replaced by the orchestrator card and
+all visible sections — including empty ones at count `0`.
 
 ### 9.5 Modals and drawers
 

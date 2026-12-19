@@ -135,9 +135,11 @@ This document states **what** the product must do. Companion documents:
 
 - **FR-30** Sections shall render in this order: Subagents, Background Tasks, Goals,
   Artifacts, Modified Files, Documents, Links, Pull Requests, Side Questions, Skills Used,
-  Uploads; empty sections are hidden.
-- **FR-31** Each section shall show a glyph, title, item count, up to 5 (subagents) or 4
-  (others) rows, and **See all N** / **Show less** when there are more.
+  Uploads. Once a session is observed, every section not hidden by the operator shall
+  render even when empty — count `0` plus a short empty-state line (e.g. `No artifacts yet`).
+- **FR-31** Each section shall show a glyph, title, item count, a `⋯` options button, up
+  to 5 (subagents) or 4 (others) rows, and **See all N** / **Show less** when there are
+  more.
 - **FR-32** Subagent rows shall combine Agent Deck workers and observed child sessions,
   sorted active → queued → done → failed, with state glyphs (✓ done, ○ active, ◌ queued,
   ✕ failed), role tag, activity/subline, elapsed time, a tokens-left chip when known, and
@@ -149,8 +151,14 @@ This document states **what** the product must do. Companion documents:
   only); Side Questions and Skills Used shall list the orchestrator/worker entries.
 - **FR-35** Modified Files shall come from real `git status --porcelain=v1` for the active
   workspace repo, showing `M`, `U`/`??`, `A`, `D`, `R` states; clicking opens the file.
-- **FR-36** Clicking an agent row shall open its raw log drawer; clicking a file row shall
-  open the file in VS Code, or toast `File not found: …` when missing.
+- **FR-36** Clicking an agent row shall open its raw log drawer; clicking a file row
+  (artifact, document, upload, modified file) shall open the file in VS Code **beside the
+  current editor** (`ViewColumn.Beside`, preview), or toast `File not found: …` when
+  missing.
+- **FR-37** Each section's `⋯` options button shall open a menu with **Hide section**,
+  **See all N** / **Show less** when the section overflows its row cap, and **Customize
+  sections…**. Hiding from the menu shall persist like Customize Sections, show the
+  `N hidden` badge, and the menu shall close on outside click or Escape.
 
 ### 5.5 Customize Sections
 
@@ -246,6 +254,7 @@ This document states **what** the product must do. Companion documents:
 | AC-13 | Given a worker with `isolate=true` in a git repo, then a worktree and branch exist and the main checkout is untouched. |
 | AC-14 | Given a missing `opencode` executable, then a warning banner with Settings appears and deploy attempts fail with the CLI error. |
 | AC-15 | Given **Agent Deck: Install OpenCode Swarm Plugin** is run, then `plan.md` and `teamwork.md` exist in `~/.config/opencode/commands/` and OpenCode lists `/plan` and `/teamwork`; `/teamwork <goal>` tells the session to use the `swarm` tools, and `/plan <goal>` plans without deploying workers. |
+| AC-16 | Given an observed session where nothing has been created yet, then all 11 sections render with count `0` and an empty-state line; opening Artifacts' `⋯` menu and choosing **Hide section** removes the section and shows `1 hidden`; with 2 artifacts, both list under Artifacts and clicking one opens the file beside the active editor (`ViewColumn.Beside`). |
 
 ## 9. Risks and mitigations
 

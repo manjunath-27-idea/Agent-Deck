@@ -342,8 +342,12 @@ posts.
 
 Section order rendered by the sidebar:
 `subagents, background, goals, artifacts, modifiedFiles, documents, links,
-pullRequests, sideQuestions, skills, uploads`. Each section can be hidden in
-**Customize Sections** (11 checklist rows; persisted in the webview state).
+pullRequests, sideQuestions, skills, uploads`. Once a session is observed, every visible
+section renders even at count `0` (with an empty-state line); sections are hidden only by
+the operator — via **Customize Sections** (11 checklist rows) or a section's `⋯` menu
+(**Hide section**); both persist in the webview state (`vscode.setState({sections})`) and
+show the `N hidden` badge. File rows (`openFile`) open beside the active editor
+(`ViewColumn.Beside`, preview) or toast `File not found: …`.
 
 ## 7. Sidebar `postMessage` protocol
 

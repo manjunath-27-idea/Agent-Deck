@@ -192,7 +192,11 @@ in plain language to use the swarm tools.
     ticking elapsed time.
 - **Quick actions** — `＋ New agent`, `Swarm board` (with board-head badge),
   `■ Stop all`, `☰ Customize sections` (shows `N hidden` when sections are unchecked).
-- **Grouped sections** (cards, each with a count and `See all N` / `Show less`):
+- **Grouped sections** (cards, each with a count, a `⋯` options button, and `See all N` /
+  `Show less` when overflowing). Once an OpenCode session is connected, every section stays
+  visible even when empty — count `0` plus an empty-state line — until you hide it. The
+  `⋯` menu offers **Hide section**, **See all N / Show less** and **Customize sections…**;
+  hiding from it persists and shows `N hidden` on the quick action.
   - **Subagents** — Agent Deck workers and observed child sessions, sorted active →
     queued → done → failed, with ✓ / ○ / ✕ / ◌ glyphs, role tag, activity line, elapsed
     time, and a per-agent token-spend `left` chip; inline `Stop` / `Log` actions.
@@ -205,7 +209,7 @@ in plain language to use the swarm tools.
   - **Documents**, **Links** (external links open in the browser; only `http(s)`),
     **Pull Requests**, **Side Questions**, **Skills Used**, **Uploads**.
   - Clicking an agent row opens its raw **log drawer**; artifacts/modified files open in
-    the editor.
+    the editor **beside** the current editor group (`ViewColumn.Beside`, preview tab).
 - **Customize Sections** — an 11-row checklist (Pull Requests, Subagents, Side
   Questions, Background Tasks, Goals, Documents, Artifacts, Links, Modified Files,
   Uploads, Skills Used) with live counts, persisted per webview, plus *Reset to
@@ -296,7 +300,7 @@ shows the live **tokens left** countdown as its context fills.
 - **Subagent row → Log** — read a worker's raw log; **Stop** stops it; terminal workers
   can be **Run again** or **Delete**d from the log drawer.
 - **Modified Files / Artifacts / Documents / Uploads** — click to open the file in VS
-  Code; **Links / Pull Requests** open in the system browser.
+  Code beside the current editor; **Links / Pull Requests** open in the system browser.
 - **Customize sections** — hide sections you don't care about; reset restores all 11.
 - **＋ New agent** — optional manual deploy of an ad-hoc root agent (role, folder,
   worktree isolation, task, title, model). You do not need this for swarm workers.

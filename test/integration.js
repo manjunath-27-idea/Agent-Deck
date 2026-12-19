@@ -60,6 +60,7 @@ const memento = new Map();
 const providerMsgs = [];
 const openExternalCalls = [];
 const shownDocs = [];
+const shownDocOptions = [];
 const dialogQueue = [];
 
 const configValues = {
@@ -79,6 +80,7 @@ function cfgGet(key, def) {
 
 const vscodeMock = {
   StatusBarAlignment: { Left: 1, Right: 2 },
+  ViewColumn: { Active: 1, Beside: -2 },
   Uri: {
     file: (p) => ({ fsPath: p, scheme: 'file' }),
     parse: (u) => ({ toString: () => u, scheme: 'http' }),
@@ -112,8 +114,9 @@ const vscodeMock = {
     showWarningMessage: () => Promise.resolve(undefined),
     showErrorMessage: () => Promise.resolve(undefined),
     showOpenDialog: () => Promise.resolve(dialogQueue.length ? dialogQueue.shift() : undefined),
-    showTextDocument: (uri) => {
+    showTextDocument: (uri, options) => {
       shownDocs.push(uri);
+      shownDocOptions.push(options || {});
       return Promise.resolve({});
     },
   },
@@ -557,6 +560,7 @@ async function main() {
     await mgr.onMessage({ type: 'openFile', path: 'notes.md', base: repoDir });
     assert.strictEqual(shownDocs.length, beforeDocs + 1);
     assert.strictEqual(shownDocs[shownDocs.length - 1].fsPath, path.join(repoDir, 'notes.md'));
+    assert.deepStrictEqual(shownDocOptions[shownDocOptions.length - 1], { preview: true, viewColumn: -2 }, 'files open beside the active editor');
     await mgr.onMessage({ type: 'openFile', path: 'does-not-exist.md', base: repoDir });
     assert.strictEqual(shownDocs.length, beforeDocs + 1, 'missing files must not open');
     assert.ok(providerMsgs.some((m) => m && m.type === 'toast' && m.kind === 'error' && /File not found/.test(m.message)));

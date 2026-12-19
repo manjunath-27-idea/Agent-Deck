@@ -54,6 +54,7 @@ const listeners = {};
 const memento = new Map();
 const openExternalCalls = [];
 const shownDocs = [];
+const shownDocOptions = [];
 const executedCommands = [];
 const clipboardWrites = [];
 const dialogQueue = [];
@@ -75,6 +76,7 @@ function cfgGet(key, def) {
 
 const vscodeMock = {
   StatusBarAlignment: { Left: 1, Right: 2 },
+  ViewColumn: { Active: 1, Beside: -2 },
   Uri: {
     file: (p) => ({ fsPath: p, scheme: 'file', toString: () => 'file://' + p }),
     parse: (u) => ({ toString: () => u, scheme: 'http' }),
@@ -113,8 +115,9 @@ const vscodeMock = {
     showWarningMessage: () => Promise.resolve(undefined),
     showErrorMessage: () => Promise.resolve(undefined),
     showOpenDialog: () => Promise.resolve(dialogQueue.length ? dialogQueue.shift() : undefined),
-    showTextDocument: (uri) => {
+    showTextDocument: (uri, options) => {
       shownDocs.push(uri);
+      shownDocOptions.push(options || {});
       return Promise.resolve({});
     },
   },
@@ -835,7 +838,56 @@ async function main() {
     assert.strictEqual(await qCount('#board-list .board-msg'), 0);
     await pressKey('Escape');
     assert.strictEqual(await qExists('#board-overlay'), false, 'Escape closes the board drawer');
-    ok('idle screen is clean, opencode-style, quick actions disabled/enabled, empty board opens + Escape closes');
+
+    // Connected session with nothing created yet: every section still lists with count 0.
+    const zeroState = JSON.parse(JSON.stringify(idleState));
+    zeroState.orchestrator = {
+      sessionID: 'ses_fresh',
+      title: 'Fresh session',
+      directory: repoDir,
+      status: 'idle',
+      updatedAt: Date.now(),
+      tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0 },
+      steps: 0,
+      context: null,
+      files: [],
+      links: [],
+      skills: [],
+      questions: [],
+      activity: { kind: 'idle' },
+    };
+    zeroState.sessions = [];
+    zeroState.agents = [];
+    zeroState.git = { files: [], dir: repoDir };
+    zeroState.sections = {
+      artifacts: [],
+      documents: [],
+      uploads: [],
+      links: [],
+      pullRequests: [],
+      skills: [],
+      questions: [],
+      goals: [],
+      subagents: [],
+      backgroundTasks: [],
+    };
+    await deliver({ type: 'state', state: zeroState });
+    await waitPage('!document.querySelector("#sections").hidden && document.querySelectorAll("#sections .sec").length === 11', 'zero-count sections');
+    const zeroSections = await js(
+      'Array.from(document.querySelectorAll("#sections .sec")).map(function(s){return s.getAttribute("data-section")+"="+s.querySelector(".sec-count").textContent+"|"+((s.querySelector(".sec-empty")||{}).textContent||"");}).join(",")'
+    );
+    assert.strictEqual(
+      zeroSections,
+      'subagents=0|No subagents yet — workers the orchestrator deploys appear here,' +
+        'background=0|No background tasks,goals=0|No goals yet,artifacts=0|No artifacts yet,' +
+        'modifiedFiles=0|No modified files,documents=0|No documents yet,links=0|No links yet,' +
+        'pullRequests=0|No pull requests yet,sideQuestions=0|No side questions,' +
+        'skills=0|No skills used yet,uploads=0|No uploads yet'
+    );
+    assert.strictEqual(await qCount('#sections .sec .sec-more'), 11, 'every section has a ⋯ options button');
+    assert.strictEqual(await qText('#sections .sec[data-section="artifacts"] .sec-more'), '⋯');
+    assert.strictEqual(await qCount('#sections .sec .srow'), 0, 'no rows when nothing is created');
+    ok('idle screen is clean, opencode-style, quick actions disabled/enabled, empty board opens + Escape closes, connected-with-nothing shows all 11 sections at count 0');
   }
 
   // ============================================================ 2. bridge feed → orchestrator + sections
@@ -1061,8 +1113,41 @@ async function main() {
     ok('live elapsed timers tick (' + t1 + ' → ' + t2 + ')');
   }
 
-  // ============================================================ 3. Customize Sections
+  // ============================================================ 3. Section ⋯ menu + Customize Sections
   {
+    // Three-dot section options: Hide section, See all (when needed), Customize sections…
+    await clickSel('#sections .sec[data-section="artifacts"] [data-action="section-menu"]');
+    assert.strictEqual(await qExists('#sections .sec[data-section="artifacts"] .sec-menu'), true);
+    assert.strictEqual(await js('document.querySelector("#sections .sec[data-section=\\"artifacts\\"] .sec-more").getAttribute("aria-expanded")'), 'true');
+    assert.deepStrictEqual(
+      await js('Array.from(document.querySelectorAll("#sections .sec[data-section=\\"artifacts\\"] .sec-menu-item")).map(function(b){return b.textContent;})'),
+      ['Hide section', 'See all 6', 'Customize sections…']
+    );
+    await shot('sidebar-section-menu');
+    // Clicking outside closes the menu without hiding anything.
+    await clickSel('#subtitle');
+    assert.strictEqual(await qExists('#sections .sec[data-section="artifacts"] .sec-menu'), false);
+    // Open again, Escape closes it.
+    await clickSel('#sections .sec[data-section="artifacts"] [data-action="section-menu"]');
+    await pressKey('Escape');
+    assert.strictEqual(await qExists('#sections .sec[data-section="artifacts"] .sec-menu'), false);
+    // Open again and Hide the Artifacts section → gone, persisted, 1 hidden badge.
+    await clickSel('#sections .sec[data-section="artifacts"] [data-action="section-menu"]');
+    await clickSel('#sections .sec[data-section="artifacts"] [data-action="hide-section"]');
+    assert.strictEqual(await qCount('#sections .sec[data-section="artifacts"]'), 0, 'Artifacts hidden from its ⋯ menu');
+    assert.deepStrictEqual(await js('window.__vscodeState'), { sections: { artifacts: false } });
+    assert.strictEqual(await qText('#quick-actions .qa-badge.muted'), '1 hidden');
+    assert.strictEqual(await qCount('#sections .sec'), 10);
+    // Restore it from the Customize checklist and reset preferences for the next checks.
+    await clickSel('#quick-actions [data-action="customize"]');
+    await clickSel('#customize-overlay input[data-section-toggle="artifacts"]');
+    await clickSel('#customize-overlay [data-action="reset-sections"]');
+    await clickSel('#customize-overlay .modal-foot [data-action="close-modal"]');
+    assert.strictEqual(await qCount('#sections .sec[data-section="artifacts"]'), 1);
+    assert.deepStrictEqual(await js('window.__vscodeState'), { sections: {} });
+    assert.strictEqual(await qCount('#sections .sec'), 11);
+    ok('section ⋯ menu: Hide section persists (1 hidden), outside click + Escape close it, Customize restores it');
+
     await clickSel('#quick-actions [data-action="customize"]');
     assert.strictEqual(await qExists('#customize-overlay'), true);
     assert.strictEqual(await qText('#customize-overlay .modal-head h2'), 'Customize Sections');
@@ -1303,6 +1388,9 @@ async function main() {
     assert.deepStrictEqual(posted, [{ type: 'openFile', path: 'src/auth.ts', base: repoDir }]);
     await forwardPosted(posted);
     await waitFor(() => shownDocs.some((d) => d.fsPath === path.join(repoDir, 'src/auth.ts')), 'src/auth.ts opened');
+    const artifactOpen = shownDocOptions[shownDocOptions.length - 1];
+    assert.strictEqual(artifactOpen.preview, true, 'artifact opens in preview mode');
+    assert.strictEqual(artifactOpen.viewColumn, -2, 'artifact opens beside the current editor (ViewColumn.Beside)');
 
     // Modified file row → openFile notes.md
     await clickSel('#sections .sec[data-section="modifiedFiles"] .srow[data-path="notes.md"]');
@@ -1310,6 +1398,7 @@ async function main() {
     assert.deepStrictEqual(posted, [{ type: 'openFile', path: 'notes.md', base: repoDir }]);
     await forwardPosted(posted);
     await waitFor(() => shownDocs.some((d) => d.fsPath === path.join(repoDir, 'notes.md')), 'notes.md opened');
+    assert.strictEqual(shownDocOptions[shownDocOptions.length - 1].viewColumn, -2, 'modified file also opens beside');
 
     // Missing file (hostile feed path that doesn't exist) → toast error, nothing opened
     const docsBefore = shownDocs.length;
@@ -1332,7 +1421,7 @@ async function main() {
     await clickSel('#sections .sec[data-section="subagents"] .srow[data-id="ag_parser"] .mini[data-action="stop"]');
     assert.deepStrictEqual(await takePosted(), [{ type: 'stopAgent', id: 'ag_parser' }], 'mini Stop must not also open the log');
     assert.strictEqual(await qExists('#log-overlay'), false, 'clicking Stop inside a row must not bubble into Log');
-    ok('artifact/modified-file rows open files, links open externally, missing file toasts, stop buttons isolated');
+    ok('artifact/modified-file rows open files beside the editor, links open externally, missing file toasts, stop buttons isolated');
   }
 
   // ============================================================ 8. warning banner

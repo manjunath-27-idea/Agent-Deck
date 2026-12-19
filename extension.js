@@ -874,7 +874,11 @@ class AgentManager {
       this.toast('error', `File not found: ${raw}`);
       return;
     }
-    await vscode.window.showTextDocument(vscode.Uri.file(abs), { preview: true });
+    // Open beside the current editor group so the Agent Deck sidebar stays in view.
+    const options = { preview: true };
+    const beside = vscode.ViewColumn && vscode.ViewColumn.Beside;
+    if (beside !== undefined) options.viewColumn = beside;
+    await vscode.window.showTextDocument(vscode.Uri.file(abs), options);
   }
 
   async openExternalUrl(url) {

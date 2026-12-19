@@ -14,6 +14,7 @@
     model: '',
     isolate: null,
     seeAll: new Set(), // section ids currently showing every row
+    menuSection: null, // section id whose "⋯" options menu is open
     sections: saved.sections && typeof saved.sections === 'object' ? saved.sections : {},
     boardDraft: '',
   };
@@ -38,17 +39,17 @@
 
   // Screenshot-style section inventory. Display order differs from the checklist order below.
   const SECTION_DEFS = [
-    { id: 'subagents', title: 'Subagents', glyph: '◈' },
-    { id: 'background', title: 'Background Tasks', glyph: '◷' },
-    { id: 'goals', title: 'Goals', glyph: '◎' },
-    { id: 'artifacts', title: 'Artifacts', glyph: '▣' },
-    { id: 'modifiedFiles', title: 'Modified Files', glyph: '✎' },
-    { id: 'documents', title: 'Documents', glyph: '▤' },
-    { id: 'links', title: 'Links', glyph: '↗' },
-    { id: 'pullRequests', title: 'Pull Requests', glyph: '⑂' },
-    { id: 'sideQuestions', title: 'Side Questions', glyph: '?' },
-    { id: 'skills', title: 'Skills Used', glyph: '✦' },
-    { id: 'uploads', title: 'Uploads', glyph: '⇧' },
+    { id: 'subagents', title: 'Subagents', glyph: '◈', empty: 'No subagents yet — workers the orchestrator deploys appear here' },
+    { id: 'background', title: 'Background Tasks', glyph: '◷', empty: 'No background tasks' },
+    { id: 'goals', title: 'Goals', glyph: '◎', empty: 'No goals yet' },
+    { id: 'artifacts', title: 'Artifacts', glyph: '▣', empty: 'No artifacts yet' },
+    { id: 'modifiedFiles', title: 'Modified Files', glyph: '✎', empty: 'No modified files' },
+    { id: 'documents', title: 'Documents', glyph: '▤', empty: 'No documents yet' },
+    { id: 'links', title: 'Links', glyph: '↗', empty: 'No links yet' },
+    { id: 'pullRequests', title: 'Pull Requests', glyph: '⑂', empty: 'No pull requests yet' },
+    { id: 'sideQuestions', title: 'Side Questions', glyph: '?', empty: 'No side questions' },
+    { id: 'skills', title: 'Skills Used', glyph: '✦', empty: 'No skills used yet' },
+    { id: 'uploads', title: 'Uploads', glyph: '⇧', empty: 'No uploads yet' },
   ];
   // Checklist order mirrors the "Customize Sections" reference list.
   const CHECKLIST_ORDER = [
@@ -754,7 +755,6 @@
       const def = SECTION_DEFS[s];
       if (!sectionVisible(def.id)) continue;
       const items = sectionItems(def.id);
-      if (!items.length) continue;
       const showAll = ui.seeAll.has(def.id);
       const cap = def.id === 'subagents' ? 5 : 4;
       const shown = showAll ? items : items.slice(0, cap);
@@ -763,6 +763,7 @@
           return rowHtml(def.id, item);
         })
         .join('');
+      const empty = items.length ? '' : '<div class="sec-empty">' + esc(def.empty || 'Nothing yet') + '</div>';
       const more =
         items.length > cap
           ? '<button class="see-all" data-action="see-all" data-section="' +
@@ -771,6 +772,23 @@
             (showAll ? 'Show less' : 'See all ' + items.length) +
             '</button>'
           : '';
+      const menuOpen = ui.menuSection === def.id;
+      const menuItems = [
+        '<button class="sec-menu-item" role="menuitem" data-action="hide-section" data-section="' +
+          esc(def.id) +
+          '">Hide section</button>',
+      ];
+      if (items.length > cap) {
+        menuItems.push(
+          '<button class="sec-menu-item" role="menuitem" data-action="see-all" data-section="' +
+            esc(def.id) +
+            '">' +
+            (showAll ? 'Show less' : 'See all ' + items.length) +
+            '</button>'
+        );
+      }
+      menuItems.push('<button class="sec-menu-item" role="menuitem" data-action="customize">Customize sections…</button>');
+      const menu = menuOpen ? '<div class="sec-menu" role="menu">' + menuItems.join('') + '</div>' : '';
       html.push(
         '<section class="sec" data-section="' +
           esc(def.id) +
@@ -782,12 +800,24 @@
           '<h2 class="sec-title">' +
           esc(def.title) +
           '</h2>' +
-          '<span class="sec-count">' +
+          '<span class="sec-count' +
+          (items.length ? '' : ' zero') +
+          '">' +
           esc(String(items.length)) +
           '</span>' +
+          '<span class="spacer"></span>' +
+          '<button class="icon-btn sec-more" data-action="section-menu" data-section="' +
+          esc(def.id) +
+          '" aria-label="Options for ' +
+          esc(def.title) +
+          '" aria-haspopup="menu" aria-expanded="' +
+          (menuOpen ? 'true' : 'false') +
+          '" title="Section options">⋯</button>' +
+          menu +
           '</header>' +
           '<div class="sec-body">' +
           rows +
+          empty +
           more +
           '</div>' +
           '</section>'
@@ -863,6 +893,10 @@
   }
 
   function openCustomizeModal() {
+    if (ui.menuSection) {
+      ui.menuSection = null;
+      renderSections();
+    }
     modal = { type: 'customize' };
     renderModal();
   }
@@ -1307,6 +1341,13 @@
       return;
     }
     const el = e.target.closest ? e.target.closest('[data-action]') : null;
+    // Clicking anywhere outside an open section options menu closes it.
+    const onMenuBtn = e.target.closest ? e.target.closest('[data-action="section-menu"]') : null;
+    const inMenu = e.target.closest ? e.target.closest('.sec-menu') : null;
+    if (ui.menuSection && !onMenuBtn && !inMenu) {
+      ui.menuSection = null;
+      renderSections();
+    }
     if (!el) return;
     const action = el.getAttribute('data-action');
     const id = el.getAttribute('data-id');
@@ -1321,6 +1362,23 @@
       case 'customize':
         openCustomizeModal();
         break;
+      case 'section-menu': {
+        const sec = el.getAttribute('data-section');
+        ui.menuSection = ui.menuSection === sec ? null : sec;
+        renderSections();
+        break;
+      }
+      case 'hide-section': {
+        const sec = el.getAttribute('data-section');
+        if (sec && SECTION_BY_ID[sec]) {
+          ui.sections[sec] = false;
+          ui.menuSection = null;
+          persistSections();
+          renderChrome();
+          renderSections();
+        }
+        break;
+      }
       case 'stop-all':
         if (!el.disabled) vscode.postMessage({ type: 'stopAll' });
         break;
@@ -1362,6 +1420,7 @@
         const sec = el.getAttribute('data-section');
         if (ui.seeAll.has(sec)) ui.seeAll.delete(sec);
         else ui.seeAll.add(sec);
+        ui.menuSection = null;
         renderSections();
         break;
       }
@@ -1370,6 +1429,7 @@
         break;
       case 'reset-sections':
         ui.sections = {};
+        ui.menuSection = null;
         persistSections();
         renderChrome();
         renderSections();
@@ -1433,6 +1493,11 @@
   });
 
   document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && ui.menuSection) {
+      ui.menuSection = null;
+      renderSections();
+      return;
+    }
     if (e.key === 'Escape' && modal) {
       closeModal();
       return;

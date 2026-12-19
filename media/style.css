@@ -699,6 +699,7 @@ button {
 }
 
 .sec-head {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -730,6 +731,69 @@ button {
   color: var(--ad-muted);
   text-align: center;
   font-variant-numeric: tabular-nums;
+}
+
+.sec-count.zero {
+  opacity: 0.6;
+}
+
+.sec-more {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: -3px -3px -3px 0;
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0.75;
+}
+
+.sec-more:hover,
+.sec-more[aria-expanded='true'] {
+  opacity: 1;
+}
+
+.sec-menu {
+  position: absolute;
+  top: calc(100% - 3px);
+  right: 0;
+  z-index: 30;
+  min-width: 156px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px;
+  border-radius: 8px;
+  border: 1px solid var(--ad-border);
+  background: var(--vscode-menu-background, var(--vscode-editorWidget-background, #252526));
+  color: var(--vscode-menu-foreground, var(--vscode-foreground));
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+
+.sec-menu-item {
+  display: block;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sec-menu-item:hover,
+.sec-menu-item:focus-visible {
+  background: var(--vscode-menu-selectionBackground, rgba(128, 128, 128, 0.22));
+  color: var(--vscode-menu-selectionForeground, inherit);
+  outline: none;
+}
+
+.sec-empty {
+  padding: 7px 9px;
+  font-size: 11px;
+  color: var(--ad-muted);
 }
 
 .sec-body {
