@@ -69,8 +69,7 @@ That single command copies:
 On Windows `~` is `%USERPROFILE%` (so `%USERPROFILE%\.config\opencode\…`); on macOS/Linux
 it is `~/.config/opencode/…`.
 
-<details>
-<summary>Manual install (without the Command Palette)</summary>
+#### Manual install (without the Command Palette)
 
 **PowerShell (Windows)**
 
@@ -89,8 +88,6 @@ mkdir -p "$cfg/plugins/agent-deck-swarm" "$cfg/commands"
 cp plugin/agent-deck-swarm/* "$cfg/plugins/agent-deck-swarm/"
 cp commands/plan.md commands/teamwork.md "$cfg/commands/"
 ```
-
-</details>
 
 OpenCode loads plugins and commands for **new sessions**. If the `swarm` tools or
 `/plan` + `/teamwork` do not show up, start a new OpenCode session or restart the
