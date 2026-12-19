@@ -102,12 +102,26 @@ This document states **what** the product must do. Companion documents:
   **inside OpenCode's own TUI sidebar** (`sidebar.content` slot) — header (`◈ Agent Deck`,
   status dot, `+ New`, `⋯`), orchestrator line, and all 11 sections with counts, empty-state
   lines, per-section `⋯` menu, clickable rows and See all/Show less. It polls
-  `GET /api/bridge/sidebar` every 2 s, opens agent logs via `GET /api/bridge/log?id=` in a
-  TUI dialog, opens files via `POST /api/bridge/open` (beside the VS Code editor) and URLs
-  in the browser, deploys agents via `POST /api/action {type:"spawnAgent"}`, posts/reads the
-  board via `/api/board`, persists hidden/see-all state in the TUI plugin store, and
-  registers command palette entries **Agent Deck: New agent**, **Customize sections** and
-  **Swarm board**. When the bridge is offline it shows an offline line instead of data.
+  `GET /api/bridge/sidebar?dir=<session folder>` every 2 s (the scope follows the session on
+  screen, so sessions of one project share a deck and a new project starts empty), opens
+  agent logs via `GET /api/bridge/log?id=` in a TUI dialog, opens files via
+  `POST /api/bridge/open` (beside the VS Code editor) and URLs in the browser, deploys
+  agents via `POST /api/action {type:"spawnAgent"}`, posts/reads the board via `/api/board`,
+  persists hidden/see-all state in the TUI plugin store, and registers command palette
+  entries **Agent Deck: New agent**, **Customize sections** and **Swarm board** plus the
+  global slash commands `/agent-deck` and `/swarm-board`. While a file/diff panel or the
+  full-screen diff route is open, the `app` slot shows a bar with **Back to deck** and
+  **+ New** (closes the panel, reveals the sidebar, and for `+ New` starts the new-agent
+  flow). When the bridge is offline it shows an offline line instead of data.
+
+- **FR-09a** The plugin session feed and the extension snapshot shall be scoped per project
+  folder: the plugin keeps only sessions whose directory is the OpenCode project folder or a
+  subfolder of it, the extension filters merged sessions and agents by folder overlap for
+  the requested `dir` (or the VS Code workspace folders / browsed folders when no `dir` is
+  given), tracks the orchestrator per scope (sticky, preferring a session that used the
+  swarm tools), and hides git status from other projects. When a session switches model,
+  the plugin shall drop the old context meter and rebuild it from the new model's limits
+  (and refresh exact usage).
 
 ### 5.2 Sidebar shell and idle state
 

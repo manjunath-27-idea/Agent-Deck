@@ -432,20 +432,39 @@ all visible sections — including empty ones at count `0`.
   trailing; a push is skipped when the snapshot hash is unchanged); a 20 s heartbeat
   re-pushes the snapshot so the bridge stays alive. Feed `feedId` is `<pid>:<workspaceDir>`
   so multiple plugin instances do not overwrite each other. The feed snapshots at most 40
-  sessions (`files` 40, `links` 12, `skills` 10, `questions` 6).
+  sessions (`files` 40, `links` 12, `skills` 10, `questions` 6). **Scope:** `ctx.session.list`
+  is global, so both hydration and live events keep only sessions whose directory is the
+  plugin's `workspaceDir` or a subfolder of it (`session.created` outside is ignored;
+  `session.moved` out drops the session, into the project picks it up lazily). **Model
+  switch:** `session.model.selected` with a different model key clears `rec.context`,
+  rebuilds an estimated meter from the new model's `limit.context` (reloading the model
+  list when the id is unknown) and schedules an exact context-usage refresh, ignoring stale
+  usage answers computed for the previous model.
 
 - **OpenCode TUI plugin part** — `plugin/agent-deck-swarm/tui.tsx` is auto-loaded beside
   `index.js` as the TUI part (`Plugin.define({ id: "agent-deck.tui", setup(context) })`).
-  - **Polling** — every 2 s reads `~/.agent-deck/bridge.json` (or `AGENT_DECK_BRIDGE_FILE`)
-    and calls `GET /api/bridge/sidebar` with `x-agent-deck-token`; keeps `data` and `error`
-    Solid signals. Errors show `Offline — open the Agent Deck sidebar in VS Code to
-    connect.` instead of stale data.
+  - **Polling + project scope** — every 2 s reads `~/.agent-deck/bridge.json` (or
+    `AGENT_DECK_BRIDGE_FILE`) and calls `GET /api/bridge/sidebar?dir=<dir>` with
+    `x-agent-deck-token`; keeps `data` and `error` Solid signals. `<dir>` is resolved from
+    the sidebar slot's `sessionID` via `context.data.session.get(sessionID).location.directory`
+    (falling back to `context.location.directory`, then `cwd`); a `syncScope` callback from
+    `AgentDeckSidebar` immediately refreshes when the session/project on screen changes, and
+    a request sequence number drops stale responses. Errors show `Offline — open the Agent
+    Deck sidebar in VS Code to connect.` instead of stale data. The extension scopes
+    sessions, agents, orchestrator and git info to that folder (same folder or nested), so
+    every session of one project shares the deck and a new project starts empty.
   - **Slot** — `context.ui.slot({ append: "sidebar.content", render })` renders
     `AgentDeckSidebar` below OpenCode's built-in sidebar sections: header (title, status
     dot, `live`/`offline`, `+ New`, `⋯`), orchestrator line (title, status dot, model and
     remaining tokens), then each visible section (same order, glyphs, caps 5/4 and
     empty-state lines as the VS Code sidebar) with zero-count rows, rows and
     `See all N`/`Show less`.
+  - **Panel bar** — a second slot contribution, `append: "app"` (`AgentDeckPanelBar`),
+    renders a one-row `◈ Agent Deck · Back to deck · + New` bar at the bottom of the main
+    column while a session panel (`context.ui.panel.current()`, e.g. the diff viewer) or the
+    plugin `diff` route is active. `Back to deck` closes the panel (dispatches
+    `session.sidebar.toggle` for panels, navigates to `returnRoute` for the diff route) and
+    reveals the sidebar; `+ New` also starts the new-agent flow. Hidden otherwise.
   - **State** — `context.storage.store("agent-deck", { initial: { hidden: [], seeAll: [] } })`
     persists hidden sections and expanded sections across TUI restarts.
   - **Menus** — `context.ui.dialog.select` drives the per-section `⋯` menu (Hide section /

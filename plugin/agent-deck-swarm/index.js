@@ -281,6 +281,13 @@ function fetchContextUsage(sessionID) {
   });
 }
 
+function normDir(p) {
+  return String(p || '')
+    .replace(/\\/g, '/')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+}
+
 function relPath(p, base) {
   const raw = String(p || '').replace(/\\/g, '/').trim();
   if (!raw) return '';
@@ -367,6 +374,15 @@ function createSessionFeed({ ctx, workspaceDir }) {
   const ctxQueue = new Set();
   const ctxLast = new Map();
   const feedId = process.pid + ':' + (workspaceDir || '');
+  const wsRoot = normDir(workspaceDir);
+
+  /** True when `dir` belongs to this OpenCode project (same folder or a subfolder). */
+  function inWorkspace(dir) {
+    if (!wsRoot) return true;
+    const d = normDir(dir);
+    if (!d) return false;
+    return d === wsRoot || d.startsWith(wsRoot + '/');
+  }
 
   function ensure(sessionID) {
     let rec = sessions.get(sessionID);
@@ -412,9 +428,9 @@ function createSessionFeed({ ctx, workspaceDir }) {
   }
 
   function applyModelLimit(rec) {
-    if (rec.context && rec.context.limit) return;
+    if (rec.context && rec.context.limit) return false;
     const info = modelMap.get(modelKey(rec.model));
-    if (!info || !info.context) return;
+    if (!info || !info.context) return false;
     const reserve = Math.min(30000, Math.round(info.context * 0.15));
     rec.context = {
       used: rec._stepUsed || 0,
@@ -425,6 +441,7 @@ function createSessionFeed({ ctx, workspaceDir }) {
       model: rec.model || null,
       estimated: true,
     };
+    return true;
   }
 
   async function loadModels(force) {
@@ -443,10 +460,18 @@ function createSessionFeed({ ctx, workspaceDir }) {
           }
         }
         modelsAt = nowMs();
+        let changed = false;
         for (const rec of sessions.values()) {
-          if (!rec.modelName) rec.modelName = (modelMap.get(modelKey(rec.model)) || {}).name || '';
-          if (rec._stepUsed) applyModelLimit(rec);
+          const info = modelMap.get(modelKey(rec.model));
+          if (info) {
+            if (info.name && rec.modelName !== info.name) {
+              rec.modelName = info.name;
+              changed = true;
+            }
+            if (!rec.context && applyModelLimit(rec)) changed = true;
+          }
         }
+        if (changed) schedulePush();
       } catch (e) {
         /* model list is best-effort */
       } finally {
@@ -474,7 +499,12 @@ function createSessionFeed({ ctx, workspaceDir }) {
         if (!rec) continue;
         if (!u) {
           // REST unavailable: fall back to the estimate from step tokens + model limits.
-          applyModelLimit(rec);
+          if (applyModelLimit(rec)) changed = true;
+          continue;
+        }
+        // Ignore a usage response computed for a previous model after a switch.
+        if (rec.model && u.model && modelKey(u.model) && modelKey(u.model) !== modelKey(rec.model)) {
+          if (applyModelLimit(rec)) changed = true;
           continue;
         }
         rec.context = {
@@ -631,9 +661,13 @@ function createSessionFeed({ ctx, workspaceDir }) {
     try {
       if (type === 'session.created') {
         if (!sid) return;
+        const dir = (d.location && d.location.directory) || d.directory || workspaceDir || '';
+        if (!inWorkspace(dir)) {
+          if (sessions.delete(sid)) schedulePush();
+          return;
+        }
         const rec = ensure(sid);
         rec._live = true;
-        const dir = d.location && d.location.directory;
         if (dir) rec.directory = String(dir);
         if (d.title) rec.title = str(d.title, 120);
         if (!rec.createdAt) rec.createdAt = t;
@@ -646,7 +680,22 @@ function createSessionFeed({ ctx, workspaceDir }) {
         return;
       }
       if (!sid) return;
-      const rec = ensure(sid);
+      const existing = sessions.get(sid);
+      if (!existing && wsRoot) {
+        // Only sessions that belong to this project may enter the feed. A
+        // session moved into the project from elsewhere is picked up lazily.
+        if (type !== 'session.moved') return;
+        const movedDir = (d.location && d.location.directory) || d.directory || '';
+        if (!inWorkspace(movedDir)) return;
+        const movedRec = ensure(sid);
+        movedRec._live = true;
+        if (movedDir) movedRec.directory = String(movedDir);
+        movedRec.updatedAt = t;
+        scheduleContextRefresh(sid, true);
+        schedulePush();
+        return;
+      }
+      const rec = existing || ensure(sid);
       rec._live = true;
       switch (type) {
         case 'session.renamed':
@@ -655,18 +704,47 @@ function createSessionFeed({ ctx, workspaceDir }) {
           break;
         case 'session.model.selected':
           if (d.model && typeof d.model === 'object') {
+            const prevKey = modelKey(rec.model);
             rec.model = {
               providerID: String(d.model.providerID || ''),
               id: String(d.model.id || d.model.modelID || ''),
               variant: String(d.model.variant || ''),
             };
-            rec.modelName = (modelMap.get(modelKey(rec.model)) || {}).name || rec.modelName;
+            if (modelKey(rec.model) !== prevKey) {
+              // A different model has a different context window: drop the old
+              // meter immediately and rebuild it from the new model's limits.
+              rec.context = null;
+              rec.modelName = '';
+              const info = modelMap.get(modelKey(rec.model));
+              if (info) {
+                rec.modelName = info.name || '';
+                applyModelLimit(rec);
+              } else {
+                loadModels(true)
+                  .then(() => {
+                    const found = modelMap.get(modelKey(rec.model));
+                    if (!found) return;
+                    rec.modelName = found.name || rec.modelName;
+                    applyModelLimit(rec);
+                    schedulePush();
+                  })
+                  .catch(() => {});
+              }
+            } else {
+              rec.modelName = (modelMap.get(modelKey(rec.model)) || {}).name || rec.modelName;
+            }
           }
           rec.updatedAt = t;
-          scheduleContextRefresh(sid);
+          scheduleContextRefresh(sid, true);
           break;
         case 'session.moved': {
-          const dir = (d.location && d.location.directory) || d.directory;
+          const dir = (d.location && d.location.directory) || d.directory || '';
+          if (dir && !inWorkspace(dir)) {
+            // Session moved to another project: drop it from this feed.
+            sessions.delete(sid);
+            schedulePush();
+            return;
+          }
           if (dir) rec.directory = String(dir);
           rec.updatedAt = t;
           break;
@@ -834,10 +912,14 @@ function createSessionFeed({ ctx, workspaceDir }) {
     const recent = [];
     for (const item of list) {
       if (!item || !item.id) continue;
+      const itemDir = (item.location && item.location.directory) || item.directory || '';
+      // `session.list` is global: keep only sessions of this OpenCode project
+      // (+ its subfolders) so a fresh project starts with an empty deck.
+      if (wsRoot && !inWorkspace(itemDir)) continue;
       const prev = sessions.get(item.id);
       const rec = ensure(item.id);
       const live = prev && prev._live;
-      const dir = (item.location && item.location.directory) || rec.directory || '';
+      const dir = itemDir || rec.directory || workspaceDir || '';
       if (dir) rec.directory = String(dir);
       if (!live) {
         if (item.title) rec.title = str(item.title, 120);
@@ -860,14 +942,17 @@ function createSessionFeed({ ctx, workspaceDir }) {
         if (item.tokens && typeof item.tokens === 'object') rec.tokens = normTokens(item.tokens);
         if (typeof item.cost === 'number') rec.cost = item.cost;
       }
-      rec.modelName = rec.modelName || (modelMap.get(modelKey(rec.model)) || {}).name || '';
+      const modelInfo = modelMap.get(modelKey(rec.model));
+      const mappedName = (modelInfo && modelInfo.name) || '';
+      if (mappedName) rec.modelName = mappedName;
+      if (!rec.modelName) rec.modelName = rec.modelName || '';
+      applyModelLimit(rec);
       const upd = rec.updatedAt || 0;
       if (upd > nowMs() - 2 * 3600 * 1000) recent.push(rec);
     }
     // Exact context-window numbers for the most relevant recent sessions.
     recent.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-    const ws = String(workspaceDir || '').replace(/\\/g, '/').toLowerCase();
-    const picks = recent.filter((r) => r.status === 'busy' || (ws && String(r.directory || '').replace(/\\/g, '/').toLowerCase() === ws)).slice(0, 8);
+    const picks = recent.filter((r) => r.status === 'busy' || (wsRoot && inWorkspace(r.directory))).slice(0, 8);
     for (const r of picks.length ? picks : recent.slice(0, 3)) scheduleContextRefresh(r.sessionID, true);
     schedulePush();
   }

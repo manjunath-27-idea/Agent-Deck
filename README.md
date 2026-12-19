@@ -131,7 +131,16 @@ The same state now also renders **inside OpenCode itself**: the TUI sidebar show
 sections (zero-count sections included) below OpenCode's built-in sidebar sections. Click
 a row to open the agent log in a TUI dialog, open a file in VS Code beside the editor, or
 open a link in the browser. Commands available from the OpenCode command palette:
-**Agent Deck: New agent**, **Agent Deck: Customize sections**, **Agent Deck: Swarm board**.
+**Agent Deck: New agent**, **Agent Deck: Customize sections**, **Agent Deck: Swarm board**;
+the plugin also registers the global slash commands `/agent-deck` and `/swarm-board`.
+
+The deck is **scoped to the project folder of the session on screen**: opening another
+session in the same project shows the same deck, opening a session in a new project starts
+with an empty deck, and switching back restores that project's state. Changing the model
+of a session rebuilds its context meter from the new model's window. While a file or diff
+panel is open in OpenCode, a slim **◈ Agent Deck  Back to deck  + New** bar appears at the
+bottom of the main pane: **Back to deck** closes the panel and reveals the Agent Deck
+sidebar, **+ New** does that and starts the new-agent flow.
 
 ## Activate Agent Deck in OpenCode (`/plan` and `/teamwork`)
 
@@ -256,18 +265,25 @@ in plain language to use the swarm tools.
 └────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **OpenCode TUI sidebar** — `tui.tsx` polls `GET /api/bridge/sidebar` every 2 s and
-  renders the Agent Deck block into `sidebar.content`, so the features appear inside
-  OpenCode's own interface without a separate window. Section visibility and "see all"
-  expansion persist in the TUI plugin store. Clicking a subagent opens its log in a TUI
-  dialog (or the child session); files call `POST /api/bridge/open` to open in VS Code
-  beside the editor; links/PRs open in the browser; `+ New` walks through task → role →
-  folder → worktree and calls `POST /api/action { type: "spawnAgent" }`; `⋯` opens
-  Hide section / See all / Customize sections… (same choices as the VS Code sidebar).
+- **OpenCode TUI sidebar** — `tui.tsx` polls `GET /api/bridge/sidebar?dir=<session folder>`
+  every 2 s and renders the Agent Deck block into `sidebar.content`, so the features appear
+  inside OpenCode's own interface without a separate window. The scope follows the session
+  on screen, so every session of the same project shares one deck and a new project starts
+  empty. Section visibility and "see all" expansion persist in the TUI plugin store.
+  Clicking a subagent opens its log in a TUI dialog (or the child session); files call
+  `POST /api/bridge/open` to open in VS Code beside the editor; links/PRs open in the
+  browser; `+ New` walks through task → role → folder → worktree and calls
+  `POST /api/action { type: "spawnAgent" }`; `⋯` opens Hide section / See all / Customize
+  sections… (same choices as the VS Code sidebar). While a file/diff panel (or the
+  full-screen diff route) is open, an `app` slot bar shows **Back to deck** and **+ New**:
+  both close the panel and reveal the sidebar, `+ New` also starts the new-agent flow.
 
-- **Orchestrator selection** — the newest live OpenCode session that is not a worker
-  session of Agent Deck; prefers the session that used the swarm tools, then one in the
-  workspace directory, then busy, then most recent. Top-level sessions beat child
+- **Orchestrator selection** — tracked per project scope: an explicit coordinator wins;
+  otherwise the scope keeps its sticky orchestrator. If the sticky session has run a swarm
+  it stays pinned until it disappears; if it has not, a session that runs a swarm takes
+  over, and without any swarm user it stays pinned while other sessions get busy. A fresh
+  pick prefers the session that used the swarm tools, then one in the workspace directory,
+  then busy, then most recent. Top-level sessions beat child
   sessions. Agent Deck workers (created via `swarm add` or the modal) are excluded.
 - **Session feed** — the plugin hydrates recent sessions via `ctx.session.list`, enriches
   each session with context-window usage from the OpenCode service API
@@ -364,8 +380,8 @@ in constant time; anything else gets `403`. All responses are `Cache-Control: no
 | Route | Purpose |
 | --- | --- |
 | `POST /api/bridge/sessions` | Session feed pushed by the plugin: `{ feedId, protocol: 2, directory, pid, at, sessions[] }` (≤ 768 KB). Replaces that feed's snapshot. |
-| `GET /api/bridge/state` | Merged feeds, orchestrator and current git summary (debug / tests). |
-| `GET /api/bridge/sidebar` | Compact state for the OpenCode TUI sidebar: orchestrator, derived sections, modified files, agents, folders, presets, counts. |
+| `GET /api/bridge/state` | Merged feeds, orchestrator and current git summary (debug / tests). Optional `?dir=<folder>` scopes sessions, agents and orchestrator to that project. |
+| `GET /api/bridge/sidebar` | Compact state for the OpenCode TUI sidebar: orchestrator, derived sections, modified files, agents, folders, presets, counts. The TUI passes `?dir=<session folder>` so each project gets its own deck. |
 | `GET /api/bridge/log?id=` | Agent log text (latest 120,000 chars) for the TUI log dialog. |
 | `POST /api/bridge/open` | Open `{ path, base }` in VS Code beside the editor or `{ url }` (http/https) in the browser, triggered from the TUI sidebar. |
 | `GET /api/bridge/ping`, `GET /api/swarm/ping` | `{ ok, app, pid, protocol: 2, hasPlugin }`. |
@@ -424,12 +440,16 @@ VS Code `postMessage` (`ready`, `state`, `log`, `openLog`, `openNewAgent`, `toas
 - `plugin/agent-deck-swarm/index.js` — OpenCode plugin: tools + live session feed +
   context-usage measurement.
 - `plugin/agent-deck-swarm/tui.tsx` — OpenCode TUI plugin part: Agent Deck inside OpenCode's
-  own sidebar (`sidebar.content` slot) + command palette entries.
+  own sidebar (`sidebar.content` slot), per-session project scope, file/diff panel bar in
+  the `app` slot + command palette entries.
 - `media/` — sidebar webview (`main.js`, `style.css`, `icon.svg`).
 - Tests:
   - `node test/core.test.js` — unit checks for helpers (argv, parser, board, bridge,
     `contextMeter`, `normalizeSession`, `pickOrchestrator`, `deriveSections`,
-    `parseGitStatus`).
+    `parseGitStatus`, `dirInScope`/`dirsOverlap`).
+  - `node test/plugin-feed.test.js` — loads `plugin/agent-deck-swarm/index.js` against a
+    stub OpenCode context: project filtering of the session feed (hydrate/create/move) and
+    context-meter rebuild on model switch (known and newly listed models).
   - `node test/smoke.js` — boots the real extension against a mocked VS Code API and drives
     the real opencode CLI through a run, a session follow-up, the FIFO queue at
     `maxParallel=1`, and git worktree isolation (needs `git` and an authenticated opencode;

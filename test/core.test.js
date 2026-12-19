@@ -395,6 +395,22 @@ test('deriveSections groups sessions and agents like the sidebar', () => {
   assert.ok(!bg.some((b) => b.sessionID === 'ses_worker'), 'agent sessions are not duplicated in background tasks');
 });
 
+test('dirInScope / dirsOverlap keep sibling projects apart and nest worktrees', () => {
+  assert.strictEqual(sessionsLib.dirInScope('C:/work/app', 'C:/work/app'), true);
+  assert.strictEqual(sessionsLib.dirInScope('c:\\work\\app\\sub\\', 'C:/WORK/APP'), true);
+  assert.strictEqual(sessionsLib.dirInScope('C:/work/app2', 'C:/work/app'), false, 'prefix without a slash boundary');
+  assert.strictEqual(sessionsLib.dirInScope('C:/work/app/..', 'C:/work/app'), true, 'lexical check only');
+  assert.strictEqual(sessionsLib.dirInScope('C:/work', 'C:/work/app'), false);
+  assert.strictEqual(sessionsLib.dirInScope('', 'C:/work/app'), false);
+  assert.strictEqual(sessionsLib.dirInScope('C:/work/app', ''), false);
+
+  assert.strictEqual(sessionsLib.dirsOverlap('C:/work/app', 'C:/work/app'), true);
+  assert.strictEqual(sessionsLib.dirsOverlap('C:/work/app/packages/a', 'C:/work/app'), true, 'child overlaps parent');
+  assert.strictEqual(sessionsLib.dirsOverlap('C:/work/app', 'C:/work/app/packages/a'), true, 'parent overlaps child');
+  assert.strictEqual(sessionsLib.dirsOverlap('C:/work/app-a', 'C:/work/app'), false, 'siblings stay apart');
+  assert.strictEqual(sessionsLib.dirsOverlap('', 'C:/work/app'), false);
+});
+
 test('parseGitStatus reads porcelain v1 lines', () => {
   const files = sessionsLib.parseGitStatus(' M src/a.ts\n?? new file.md\nR  old.ts -> new.ts\nA  added.ts\n');
   assert.deepStrictEqual(files, [

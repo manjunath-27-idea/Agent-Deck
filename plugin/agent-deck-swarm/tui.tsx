@@ -259,6 +259,34 @@ function activityLabel(activity: any) {
   return String(kind || "working")
 }
 
+/**
+ * Resolve the OpenCode project folder the sidebar should show Agent Deck state
+ * for. The slot's session location wins (so switching sessions/tabs/projects
+ * switches the deck), then the TUI process location, then the cwd.
+ */
+function resolveScopeDir(context: any, sessionID?: string): string {
+  try {
+    if (sessionID && context.data && context.data.session && typeof context.data.session.get === "function") {
+      const info = context.data.session.get(sessionID)
+      const dir = info && info.location && info.location.directory
+      if (dir) return String(dir)
+    }
+  } catch {
+    /* fall back to the process location */
+  }
+  try {
+    const loc = context.location
+    if (loc && loc.directory) return String(loc.directory)
+  } catch {
+    /* fall back to cwd */
+  }
+  try {
+    return process.cwd()
+  } catch {
+    return ""
+  }
+}
+
 function orchestratorMeta(o: any) {
   if (!o) return ""
   const bits: string[] = []
@@ -1080,6 +1108,13 @@ function AgentDeckSidebar(props: any) {
   const context = props.context
   const theme = context.theme
 
+  // Tell the shell which session (and therefore project folder) is on screen.
+  createEffect(() => {
+    const sid = String(props.sessionID || "")
+    const dir = resolveScopeDir(context, sid)
+    if (typeof props.onScope === "function") props.onScope(sid, dir)
+  })
+
   const connected = createMemo(() => {
     const error = props.error()
     const data = props.data()
@@ -1202,6 +1237,85 @@ function AgentDeckSidebar(props: any) {
   )
 }
 
+// ------------------------------------------------- panel + new (file/diff view)
+
+function returnToDeck(context: any) {
+  try {
+    const route = context.ui.router && context.ui.router.current ? context.ui.router.current() : null
+    if (route && route.type === "plugin" && route.name === "diff") {
+      const data = (route && route.data) || {}
+      if (data.returnRoute) context.ui.router.navigate(data.returnRoute)
+      else if (data.sessionID) context.ui.router.navigate({ type: "session", sessionID: data.sessionID })
+      else context.ui.router.navigate({ type: "home" })
+      return
+    }
+  } catch (err: any) {
+    debug("returnToDeck route failed " + String((err && err.message) || err))
+  }
+  try {
+    const panel = context.ui.panel && context.ui.panel.current ? context.ui.panel.current() : null
+    // While a session panel covers the right pane, toggling the sidebar closes
+    // the panel and reveals the Agent Deck sidebar ("deck home") even on narrow
+    // terminals.
+    if (panel) context.keymap.dispatch("session.sidebar.toggle")
+  } catch (err: any) {
+    debug("returnToDeck panel failed " + String((err && err.message) || err))
+  }
+}
+
+function AgentDeckPanelBar(props: any) {
+  const context = props.context
+  const theme = context.theme
+  const active = createMemo(() => {
+    try {
+      const panel = context.ui.panel && context.ui.panel.current ? context.ui.panel.current() : null
+      if (panel) return true
+      const route = context.ui.router && context.ui.router.current ? context.ui.router.current() : null
+      return Boolean(route && route.type === "plugin" && route.name === "diff")
+    } catch {
+      return false
+    }
+  })
+
+  const onNew = (event?: any) => {
+    try {
+      if (event && typeof event.stopPropagation === "function") event.stopPropagation()
+    } catch {
+      /* ignore */
+    }
+    debug("panel +new clicked")
+    returnToDeck(context)
+    void newAgentFlow(context, props.data(), props.refresh)
+  }
+
+  const onBack = (event?: any) => {
+    try {
+      if (event && typeof event.stopPropagation === "function") event.stopPropagation()
+    } catch {
+      /* ignore */
+    }
+    debug("panel back-to-deck clicked")
+    returnToDeck(context)
+  }
+
+  return (
+    <Show when={active()}>
+      <box flexDirection="row" gap={1} height={1} flexShrink={0} paddingLeft={1} paddingRight={1}>
+        <text fg={theme.text.base} flexShrink={0}>
+          <b>◈ Agent Deck</b>
+        </text>
+        <box flexGrow={1} />
+        <text fg={theme.text.muted} flexShrink={0} onMouseUp={onBack}>
+          Back to deck
+        </text>
+        <text fg={theme.text.base} flexShrink={0} onMouseUp={onNew}>
+          + New
+        </text>
+      </box>
+    </Show>
+  )
+}
+
 // ------------------------------------------------------------------- plugin
 
 export default Plugin.define({
@@ -1217,20 +1331,27 @@ export default Plugin.define({
 
     let stopped = false
     let timer: any = null
-    let inFlight = false
+    let requestSeq = 0
+    let activeSessionID = ""
+    let scopeSession = ""
+    let scopeDir = ""
     let lastSummary = ""
 
-    const refresh = async () => {
-      if (stopped || inFlight) return
-      inFlight = true
+    const refresh = async (dirOverride?: string) => {
+      if (stopped) return
+      const seq = ++requestSeq
+      const dir = typeof dirOverride === "string" ? dirOverride : resolveScopeDir(context, activeSessionID)
       try {
-        const next = await bridgeRequest("GET", "/api/bridge/sidebar", undefined, 2500)
-        if (stopped) return
+        const pathname = dir ? "/api/bridge/sidebar?dir=" + encodeURIComponent(dir) : "/api/bridge/sidebar"
+        const next = await bridgeRequest("GET", pathname, undefined, 2500)
+        if (stopped || seq !== requestSeq) return
         if (next && next.ok === true) {
           setData(next)
           setError("")
           const summary =
-            "poll ok alive=" +
+            "poll ok dir=" +
+            (dir || "-") +
+            " alive=" +
             String(next.alive) +
             " hasContent=" +
             String(next.hasContent) +
@@ -1244,16 +1365,25 @@ export default Plugin.define({
           setError("Invalid response from Agent Deck bridge.")
         }
       } catch (err: any) {
-        if (stopped) return
+        if (stopped || seq !== requestSeq) return
         const message = String((err && err.message) || err)
         setError((prev) => {
           if (prev !== message) debug("poll error: " + message)
           return message
         })
         lastSummary = ""
-      } finally {
-        inFlight = false
       }
+    }
+
+    const syncScope = (sessionID: string, dir: string) => {
+      const sid = String(sessionID || "")
+      const nextDir = String(dir || "")
+      if (sid === scopeSession && nextDir === scopeDir) return
+      scopeSession = sid
+      activeSessionID = sid
+      scopeDir = nextDir
+      debug("scope session=" + sid + " dir=" + nextDir)
+      void refresh(nextDir)
     }
 
     const loop = () => {
@@ -1278,8 +1408,16 @@ export default Plugin.define({
           view={view}
           updateView={updateView}
           refresh={refresh}
+          onScope={syncScope}
         />
       ),
+    })
+
+    // Shown only while a session panel (diff / file view) or the full-screen
+    // diff route is active: + New closes the panel and starts a new agent.
+    context.ui.slot({
+      append: "app",
+      render: () => <AgentDeckPanelBar context={context} data={data} refresh={refresh} />,
     })
 
     context.keymap.layer(() => ({

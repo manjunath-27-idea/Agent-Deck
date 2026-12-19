@@ -179,6 +179,7 @@ class AgentManager {
     this.bridgeFeedAt = 0;
     this.coordinatorSessionID = '';
     this.orchestratorSessionID = '';
+    this.orchestratorByScope = new Map(); // scope key -> sticky orchestrator session id
 
     // Workspace git status for the "Modified Files" section.
     this.gitFiles = [];
@@ -283,14 +284,62 @@ class AgentManager {
     this.pushState();
   }
 
+  // ------------------------------------------------------------ project scope
+
+  /**
+   * Directories that make up the active project scope. An explicit scope (the
+   * OpenCode TUI passes its project folder as `?dir=`) wins; otherwise the
+   * VS Code workspace folders plus operator-browsed folders form the scope.
+   * An empty list means "unscoped" (no folder open).
+   */
+  scopeDirsFor(scopeDir) {
+    const explicit = String(scopeDir || '').trim();
+    if (explicit) return [explicit];
+    const dirs = [];
+    for (const f of this.foldersInfo) if (f && f.path) dirs.push(f.path);
+    for (const f of this.customFolders) if (f && f.path) dirs.push(f.path);
+    return dirs;
+  }
+
+  scopeKey(scopeDirs) {
+    return (scopeDirs || []).map(sessionsLib.normDir).filter(Boolean).sort().join('|') || '*';
+  }
+
+  /** Every folder an agent belongs to: its own folder, its worktree, and its parents'. */
+  agentScopeDirs(agent) {
+    const out = [];
+    const seen = new Set();
+    let cur = agent;
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      if (cur.folder) out.push(cur.folder);
+      if (cur.worktree) {
+        if (cur.worktree.path) out.push(cur.worktree.path);
+        if (cur.worktree.repoRoot) out.push(cur.worktree.repoRoot);
+      }
+      if (!cur.parentId) break;
+      cur = this.agents.find((a) => a.id === cur.parentId);
+    }
+    return out;
+  }
+
+  agentsForScope(scopeDirs) {
+    if (!scopeDirs.length) return this.agents.slice();
+    return this.agents.filter((a) =>
+      this.agentScopeDirs(a).some((dir) => scopeDirs.some((root) => sessionsLib.dirsOverlap(dir, root)))
+    );
+  }
+
   // ----------------------------------------------------------- state / view
 
-  getSnapshot() {
+  getSnapshot(scopeDir) {
+    const scopeDirs = this.scopeDirsFor(scopeDir);
+    const scopedAgents = this.agentsForScope(scopeDirs);
     const childCounts = new Map();
-    for (const a of this.agents) {
+    for (const a of scopedAgents) {
       if (a.parentId) childCounts.set(a.parentId, (childCounts.get(a.parentId) || 0) + 1);
     }
-    const agents = this.agents.map((a) => {
+    const agents = scopedAgents.map((a) => {
       const p = core.presetOf(a.role);
       const q = Array.isArray(a.queuedMessages) ? a.queuedMessages : [];
       return {
@@ -336,20 +385,33 @@ class AgentManager {
     for (const c of this.customFolders) {
       if (!folders.some((f) => f.path === c.path)) folders.push(c);
     }
+    // An OpenCode TUI running in a project that is not a VS Code workspace folder
+    // still gets that project as a folder option in the New agent flow.
+    const explicitScope = String(scopeDir || '').trim();
+    if (explicitScope && !folders.some((f) => sessionsLib.normDir(f.path) === sessionsLib.normDir(explicitScope))) {
+      let isGit = false;
+      try {
+        isGit = fs.existsSync(path.join(explicitScope, '.git'));
+      } catch (e) {
+        /* ignore */
+      }
+      folders.push({ name: path.basename(explicitScope) || explicitScope, path: explicitScope, isGit });
+    }
 
-    const running = this.agents.filter((a) => a.status === 'running').length;
-    const queued = this.agents.filter((a) => a.status === 'queued').length;
+    const running = scopedAgents.filter((a) => a.status === 'running').length;
+    const queued = scopedAgents.filter((a) => a.status === 'queued').length;
     const c = this.cfg();
 
-    const allSessions = this.mergedSessions();
-    const orchestrator = this.computeOrchestrator(allSessions);
-    if (orchestrator) this.orchestratorSessionID = orchestrator.sessionID;
+    const allSessions = this.mergedSessions(scopeDir);
+    const orchestrator = this.computeOrchestrator(allSessions, scopeDir);
     const sections = sessionsLib.deriveSections({
       orchestrator,
       sessions: allSessions,
       agents,
       boardTitle: this.board.title || '',
     });
+    const gitVisible =
+      !scopeDirs.length || !this.gitDir || scopeDirs.some((dir) => sessionsLib.dirsOverlap(this.gitDir, dir));
 
     return {
       agents,
@@ -358,8 +420,8 @@ class AgentManager {
       counts: {
         running,
         queued,
-        done: this.agents.filter((a) => a.status === 'done').length,
-        failed: this.agents.filter((a) => a.status === 'failed' || a.status === 'interrupted').length,
+        done: scopedAgents.filter((a) => a.status === 'done').length,
+        failed: scopedAgents.filter((a) => a.status === 'failed' || a.status === 'interrupted').length,
       },
       config: {
         maxParallel: this.maxParallel(),
@@ -394,8 +456,8 @@ class AgentManager {
         feeds: this.bridgeFeedList(),
       },
       git: {
-        files: this.gitFiles,
-        dir: this.gitDir,
+        files: gitVisible ? this.gitFiles : [],
+        dir: gitVisible ? this.gitDir : '',
         at: this.gitAt || null,
       },
     };
@@ -451,11 +513,28 @@ class AgentManager {
     return Array.from(this.bridgeFeeds.values()).map((e) => ({ ...e.feed, receivedAt: e.receivedAt }));
   }
 
-  /** Union of all live feeds' sessions, newest first, capped. */
-  mergedSessions() {
+  /**
+   * Union of the live feeds' sessions for the active project scope, newest
+   * first, capped. Sessions from other projects are ignored so a new OpenCode
+   * project starts empty; sessions of scoped agents are always kept so worker
+   * telemetry (worktree sessions) stays visible.
+   */
+  mergedSessions(scopeDir) {
+    const scopeDirs = this.scopeDirsFor(scopeDir);
+    const scopedAgentSessions = new Set();
+    if (scopeDirs.length) {
+      for (const a of this.agentsForScope(scopeDirs)) if (a.sessionID) scopedAgentSessions.add(a.sessionID);
+    }
     const byId = new Map();
     for (const entry of this.bridgeFeeds.values()) {
-      for (const [sid, s] of entry.sessions) byId.set(sid, s);
+      for (const [sid, s] of entry.sessions) {
+        if (scopeDirs.length) {
+          const dir = s.directory || entry.feed.directory || '';
+          const inScope = scopeDirs.some((root) => sessionsLib.dirsOverlap(dir, root));
+          if (!inScope && !scopedAgentSessions.has(sid)) continue;
+        }
+        byId.set(sid, s);
+      }
     }
     return Array.from(byId.values())
       .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
@@ -463,28 +542,47 @@ class AgentManager {
   }
 
   /** The operator's main OpenCode session: never an Agent Deck–managed agent session. */
-  computeOrchestrator(list) {
-    const dirs = [];
-    for (const f of this.foldersInfo) if (f && f.path) dirs.push(f.path);
-    for (const f of this.customFolders) if (f && f.path) dirs.push(f.path);
-    const exclude = new Set();
-    for (const a of this.agents) {
-      if (a.sessionID) exclude.add(a.sessionID);
-      if (a.folder) dirs.push(a.folder);
+  computeOrchestrator(list, scopeDir) {
+    const scopeDirs = this.scopeDirsFor(scopeDir);
+    const dirs = scopeDirs.length ? scopeDirs.slice() : [];
+    if (!scopeDirs.length) {
+      for (const f of this.customFolders) if (f && f.path) dirs.push(f.path);
+      for (const a of this.agents) if (a.folder) dirs.push(a.folder);
     }
-    return (
+    const exclude = new Set();
+    for (const a of this.agents) if (a.sessionID) exclude.add(a.sessionID);
+    const key = this.scopeKey(scopeDirs);
+    const sticky = this.orchestratorByScope.get(key) || '';
+    const pinned = this.coordinatorSessionID;
+    const candidates = (list || []).filter((s) => s && s.sessionID && !exclude.has(s.sessionID));
+    const tops = candidates.filter((s) => !s.parentID);
+    const swarmTop = (tops.length ? tops : candidates).some((s) => s.usedSwarm);
+    const stickyRec = sticky ? candidates.find((s) => s.sessionID === sticky) : null;
+    // An explicit coordinator wins; otherwise keep the sticky session picked for
+    // this project unless it has never run a swarm and another session has.
+    const preferred =
+      pinned && candidates.some((s) => s.sessionID === pinned)
+        ? pinned
+        : stickyRec && (stickyRec.usedSwarm || !swarmTop)
+          ? sticky
+          : '';
+    const picked =
       sessionsLib.pickOrchestrator(list, {
         excludeSessionIDs: exclude,
         directories: dirs,
-        preferredId: this.coordinatorSessionID || this.orchestratorSessionID || '',
-      }) || null
-    );
+        preferredId: preferred,
+      }) || null;
+    if (picked) {
+      this.orchestratorByScope.set(key, picked.sessionID);
+      this.orchestratorSessionID = picked.sessionID;
+    }
+    return picked;
   }
 
   /** `GET /api/bridge/state` — debug / test view of the merged feed. */
-  bridgeState() {
-    const list = this.mergedSessions();
-    const orchestrator = this.computeOrchestrator(list);
+  bridgeState(scopeDir) {
+    const list = this.mergedSessions(scopeDir);
+    const orchestrator = this.computeOrchestrator(list, scopeDir);
     return {
       ok: true,
       protocol: 2,
@@ -502,8 +600,8 @@ class AgentManager {
    * sidebar by the plugin's `tui.tsx` part. Same derived sections as the VS Code
    * sidebar, without the bulky session/board payloads.
    */
-  bridgeSidebar() {
-    const snap = this.getSnapshot();
+  bridgeSidebar(scopeDir) {
+    const snap = this.getSnapshot(scopeDir);
     const cut = (value, max) => String(value == null ? '' : value).slice(0, max);
     const o = snap.orchestrator;
     const agents = snap.agents.map((a) => ({

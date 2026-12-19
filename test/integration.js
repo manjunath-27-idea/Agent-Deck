@@ -555,6 +555,66 @@ async function main() {
     mgr.updateStatusBar();
     assert.match(String(mgr.statusBar.text || ''), /25k left/);
 
+    // Per-project scope (?dir= from the OpenCode TUI): every project gets its own deck.
+    {
+      const freshDir = path.join(tmpRoot, 'fresh-project');
+      fs.mkdirSync(freshDir, { recursive: true });
+      const getJson = async (pathname) => (await httpGet(pathname, { headers: { 'x-agent-deck-token': tok } })).json;
+
+      // A brand-new project starts with an empty deck (no sessions borrowed from other projects).
+      let scoped = await getJson('/api/bridge/state?dir=' + encodeURIComponent(freshDir));
+      assert.strictEqual(scoped.sessions.length, 0, 'new project must not see other projects\u2019 sessions');
+      assert.strictEqual(scoped.orchestrator, null);
+      let scopedSb = await getJson('/api/bridge/sidebar?dir=' + encodeURIComponent(freshDir));
+      assert.strictEqual(scopedSb.hasContent, false);
+      assert.strictEqual(scopedSb.orchestrator, null);
+      assert.deepStrictEqual(scopedSb.agents, []);
+      assert.ok(
+        scopedSb.folders.some((f) => sessionsLib.normDir(f.path) === sessionsLib.normDir(freshDir)),
+        'the TUI project folder must be offered in the New agent flow'
+      );
+
+      // Existing projects only see their own sessions, in both /state and /sidebar.
+      scoped = await getJson('/api/bridge/state?dir=' + encodeURIComponent(projectDir));
+      assert.deepStrictEqual(scoped.sessions.map((s) => s.sessionID), ['ses_other']);
+      assert.strictEqual(scoped.orchestrator.sessionID, 'ses_other');
+      scoped = await getJson('/api/bridge/state?dir=' + encodeURIComponent(repoDir));
+      assert.deepStrictEqual(scoped.sessions.map((s) => s.sessionID), ['ses_orch']);
+      assert.strictEqual(scoped.orchestrator.sessionID, 'ses_orch');
+      scopedSb = await getJson('/api/bridge/sidebar?dir=' + encodeURIComponent(projectDir));
+      assert.strictEqual(scopedSb.hasContent, true);
+      assert.strictEqual(scopedSb.orchestrator.sessionID, 'ses_other');
+      assert.strictEqual(scopedSb.git.dir, '', 'git status of another project is hidden in this scope');
+
+      // Orchestrator per scope: the session that actually ran a swarm wins, then stays sticky.
+      const swarmDir = path.join(tmpRoot, 'swarm-project');
+      fs.mkdirSync(swarmDir, { recursive: true });
+      const swarmScope = 'dir=' + encodeURIComponent(swarmDir);
+      const swarmFeed = (sessions) => ({
+        feedId: 'feed:test:scope',
+        protocol: 2,
+        directory: swarmDir,
+        pid: process.pid + 2,
+        at: Date.now(),
+        sessions: sessions.map((s) => ({ directory: swarmDir, status: 'idle', ...s })),
+      });
+      await postSessions(swarmFeed([{ sessionID: 'ses_a', title: 'A', updatedAt: now - 100 }, { sessionID: 'ses_b', title: 'B', updatedAt: now }]));
+      scoped = await getJson('/api/bridge/state?' + swarmScope);
+      assert.deepStrictEqual(scoped.sessions.map((s) => s.sessionID).sort(), ['ses_a', 'ses_b']);
+      assert.strictEqual(scoped.orchestrator.sessionID, 'ses_b', 'newest session picked first');
+      await postSessions(swarmFeed([{ sessionID: 'ses_a', title: 'A', usedSwarm: true, updatedAt: now - 5000 }, { sessionID: 'ses_b', title: 'B', updatedAt: now }]));
+      scoped = await getJson('/api/bridge/state?' + swarmScope);
+      assert.strictEqual(scoped.orchestrator.sessionID, 'ses_a', 'a session that ran a swarm becomes orchestrator');
+      await postSessions(swarmFeed([{ sessionID: 'ses_a', title: 'A', usedSwarm: true, updatedAt: now - 5000 }, { sessionID: 'ses_b', title: 'B', status: 'busy', updatedAt: now + 100 }]));
+      scoped = await getJson('/api/bridge/state?' + swarmScope);
+      assert.strictEqual(scoped.orchestrator.sessionID, 'ses_a', 'swarm orchestrator stays sticky while other sessions are busy');
+      await postSessions(swarmFeed([{ sessionID: 'ses_b', title: 'B', updatedAt: now + 200 }]));
+      scoped = await getJson('/api/bridge/state?' + swarmScope);
+      assert.strictEqual(scoped.orchestrator.sessionID, 'ses_b', 'sticky orchestrator falls back when its session is gone');
+      // This scope's sessions stay out of the VS Code workspace snapshot (different project folder).
+      assert.ok(!mgr.getSnapshot().sessions.some((s) => s.sessionID === 'ses_a' || s.sessionID === 'ses_b'));
+    }
+
     // openFile opens workspace-relative files and rejects missing/escaping paths with a toast.
     const beforeDocs = shownDocs.length;
     await mgr.onMessage({ type: 'openFile', path: 'notes.md', base: repoDir });
@@ -651,6 +711,12 @@ async function main() {
     });
     const agent = await waitFor(() => mgr.agents.find((a) => a.title === 'root-write'), 'root-write agent');
     await waitFor(() => agent.status === 'done', 'root-write done');
+    {
+      // Agents are scoped by folder too: an agent in git-project is not listed for plain-project.
+      const otherScope = mgr.getSnapshot(projectDir);
+      assert.ok(!otherScope.agents.some((a) => a.id === agent.id), 'other project\u2019s agents are hidden');
+      assert.ok(mgr.getSnapshot(repoDir).agents.some((a) => a.id === agent.id), 'own project lists the agent');
+    }
     assert.strictEqual(agent.error, null);
     assert.strictEqual(agent.exitCode, 0);
     assert.match(agent.sessionID || '', /^ses_fake_/);

@@ -132,6 +132,11 @@ Behaviour:
 
 ### 3.3 `GET /api/bridge/state`
 
+Optional query parameter `dir=<folder>`: when present, `sessions`, `orchestrator` and `git`
+are scoped to that project folder (sessions/agents in the same folder or nested inside it;
+the orchestrator is tracked per scope, sticky and preferring a session that ran the swarm
+tools).
+
 ```jsonc
 {
   "ok": true,
@@ -148,7 +153,11 @@ Behaviour:
 ### 3.3.1 `GET /api/bridge/sidebar`
 
 Compact state for the OpenCode TUI plugin (`plugin/agent-deck-swarm/tui.tsx`), polled every
-2 s. Derived from the same snapshot as the VS Code sidebar:
+2 s as `GET /api/bridge/sidebar?dir=<session folder>`; the optional `dir` scopes the
+snapshot to that project (a new project returns `hasContent: false`, `orchestrator: null`,
+`agents: []`, and lists only that project's sessions, agents and git status). The folder
+itself is added to `folders` so the New agent flow can target it. Derived from the same
+snapshot as the VS Code sidebar:
 
 ```jsonc
 {
@@ -472,8 +481,12 @@ OpenCode session/events          Plugin                          MissionServer  
 OpenCode 2.5.1+ loads `tui.tsx` beside `index.js` as the plugin's TUI part. It uses
 `Plugin.define({ id: "agent-deck.tui", setup(context) })` and:
 
-- polls `GET /api/bridge/sidebar` every 2 s (token from `~/.agent-deck/bridge.json`,
-  `x-agent-deck-token`), showing an offline line when the bridge is missing/closed;
+- polls `GET /api/bridge/sidebar?dir=<session folder>` every 2 s (token from
+  `~/.agent-deck/bridge.json`, `x-agent-deck-token`), showing an offline line when the
+  bridge is missing/closed. The folder comes from the sidebar slot's `sessionID`
+  (`context.data.session.get(sessionID).location.directory`), falling back to the process
+  location then `cwd`; when the user switches to a session of another project the scope
+  updates immediately and stale in-flight responses are dropped;
 - appends a `<box>` to the `sidebar.content` slot (rendered under OpenCode's built-in
   sidebar sections and before `sidebar.footer`): header `◈ Agent Deck ● live + New ⋯`,
   orchestrator line (title, status dot, model, tokens left), then each non-hidden
@@ -491,7 +504,11 @@ OpenCode 2.5.1+ loads `tui.tsx` beside `index.js` as the plugin's TUI part. It u
   `POST /api/action { type: "spawnAgent", payload: { title: "", task, role, folder, isolate } }`;
 - **Agent Deck: Swarm board** / `/swarm-board` opens a board dialog (`GET /api/board`,
   `p` posts via `POST /api/action { type: "postBoard", text }`); **Customize sections**
-  opens the checklist.
+  opens the checklist;
+- while a session panel (file/diff viewer) or the full-screen diff route is active, an
+  `app` slot bar shows `◈ Agent Deck  Back to deck  + New`. **Back to deck** closes the
+  panel (dispatches `session.sidebar.toggle` or navigates to the diff route's `returnRoute`)
+  and reveals the Agent Deck sidebar; **+ New** does the same and starts the new-agent flow.
 
 ## 10. Versioning and compatibility
 
