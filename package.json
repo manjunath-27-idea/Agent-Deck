@@ -1,0 +1,167 @@
+{
+  "name": "agent-deck",
+  "displayName": "Agent Deck — Orchestrator & Swarm Sidebar",
+  "description": "Your main opencode model is the orchestrator: it deploys and maintains swarm workers from the VS Code right-side sidebar panel — live token countdown, subagents, background tasks, artifacts, modified files, links, skills and the shared swarm board (bridge protocol, no browser UI).",
+  "version": "0.2.0",
+  "publisher": "local",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/manjunath-27-idea/Agent-Deck.git"
+  },
+  "bugs": {
+    "url": "https://github.com/manjunath-27-idea/Agent-Deck/issues"
+  },
+  "homepage": "https://github.com/manjunath-27-idea/Agent-Deck#readme",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other",
+    "Machine Learning"
+  ],
+  "keywords": [
+    "agents",
+    "opencode",
+    "ai",
+    "worktree",
+    "automation",
+    "agent manager"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "scripts": {
+    "test": "node test/core.test.js",
+    "smoke": "node test/smoke.js",
+    "integration": "node test/integration.js",
+    "ui": "node test/ui.js"
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "agentDeck",
+          "title": "Agent Deck",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "agentDeck": [
+        {
+          "type": "webview",
+          "id": "agentDeck.view",
+          "name": "Agent Deck",
+          "contextualTitle": "Agent Deck Sidebar"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "agentDeck.newAgent",
+        "title": "Deploy New Agent",
+        "category": "Agent Deck",
+        "icon": "$(add)"
+      },
+      {
+        "command": "agentDeck.stopAll",
+        "title": "Stop All Agents",
+        "category": "Agent Deck",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "agentDeck.openMissionControl",
+        "title": "Focus Agent Deck Sidebar",
+        "category": "Agent Deck",
+        "icon": "$(layout-sidebar-right)"
+      },
+      {
+        "command": "agentDeck.installSwarmPlugin",
+        "title": "Install OpenCode Swarm Plugin",
+        "category": "Agent Deck"
+      },
+      {
+        "command": "agentDeck.focus",
+        "title": "Focus Agent Sidebar",
+        "category": "Agent Deck"
+      },
+      {
+        "command": "agentDeck.openSettings",
+        "title": "Settings",
+        "category": "Agent Deck",
+        "icon": "$(gear)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "agentDeck.newAgent",
+          "when": "view == agentDeck.view",
+          "group": "navigation@1"
+        },
+        {
+          "command": "agentDeck.stopAll",
+          "when": "view == agentDeck.view",
+          "group": "navigation@2"
+        },
+        {
+          "command": "agentDeck.openMissionControl",
+          "when": "view == agentDeck.view",
+          "group": "navigation@3"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Agent Deck",
+      "properties": {
+        "agentDeck.executable": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the opencode executable. Leave empty to auto-detect (npm global install or PATH)."
+        },
+        "agentDeck.defaultModel": {
+          "type": "string",
+          "default": "",
+          "description": "Optional default model passed as --model (format: provider/model). Leave empty to use opencode's own default."
+        },
+        "agentDeck.maxParallel": {
+          "type": "number",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 8,
+          "description": "Maximum number of agents allowed to run at the same time. Extra agents wait in a queue. Keep this at 1 on 4 GB RAM laptops — each agent is a full opencode process."
+        },
+        "agentDeck.isolateByDefault": {
+          "type": "boolean",
+          "default": true,
+          "description": "Default state of 'Isolate in a fresh git worktree' when the project folder is a git repository."
+        },
+        "agentDeck.worktreeRoot": {
+          "type": "string",
+          "default": "",
+          "description": "Folder where git worktrees are created. Leave empty to use the extension's global storage folder."
+        },
+        "agentDeck.autoApprove": {
+          "type": "boolean",
+          "default": true,
+          "description": "Pass --auto to opencode so unattended agents do not stall on permission prompts. Agents can edit files and run commands in their working folder."
+        },
+        "agentDeck.extraArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Extra arguments appended to every 'opencode run' call (before the prompt)."
+        },
+        "agentDeck.notifyOnFinish": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show a VS Code notification when an agent finishes or fails."
+        }
+      }
+    }
+  }
+}

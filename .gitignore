@@ -1,0 +1,10 @@
+# Build output
+node_modules/
+*.vsix
+
+# Test artifacts
+test/screenshots/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
