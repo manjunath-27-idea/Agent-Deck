@@ -1,19 +1,35 @@
-# Agent Deck — Orchestrator & Swarm Sidebar for VS Code
+# Agent Deck — Orchestrator & Swarm Sidebar for OpenCode
 
 Agent Deck turns **your main OpenCode session into an orchestrator** that deploys, steers
-and retires worker agents for the job at hand — and shows everything both in a **right-side
-VS Code sidebar panel** (Activity Bar → Agent Deck) and **inside OpenCode's own TUI
-sidebar** (the plugin's `tui.tsx` part renders the same sections below OpenCode's built-in
-sections). There is no browser UI and no separate Agent Deck window.
+and retires worker agents for the job at hand — and shows everything **inside OpenCode's own
+TUI sidebar** (the plugin's `tui.tsx` part renders the deck below OpenCode's built-in
+sections). There is no browser UI, no separate Agent Deck window, and **no VS Code
+extension or bridge required**: the deck is a standalone OpenCode plugin that **starts
+automatically whenever OpenCode starts**.
 
-A small OpenCode plugin (`plugin/agent-deck-swarm`) gives the orchestrator four tools —
-`swarm`, `post_message`, `read_board`, `swarm_wait` — and pushes a live session feed to
-the extension over a loopback **bridge protocol** (`~/.agent-deck/bridge.json`, HTTP on
-`127.0.0.1`). The extension ships two OpenCode slash commands, **`/plan`** and
-**`/teamwork`**, so you can activate Agent Deck from inside OpenCode. The extension
-spawns and manages the workers the orchestrator asks for; the orchestrator maintains
-them (assigns work, wakes them with `@name` mentions, reads their reports, retires them).
-Workers are never created by hand.
+The plugin (`plugin/agent-deck-swarm`) has two parts:
+
+- `tui.tsx` (TUI) — polls OpenCode's local service API (`~/.local/state/opencode/service.json`)
+  every 2 s for agents, sessions and active status, reads the live feed written by
+  `index.js`, and renders the deck in OpenCode's `sidebar.content` slot. `+ New` creates and
+  starts real OpenCode agent sessions natively. If the service API is not up yet it falls
+  back to filesystem discovery of agents.
+- `index.js` (server) — observes the OpenCode event stream, measures exact context-window
+  usage, and writes a live per-project feed to `~/.agent-deck/native-feeds/` (debounced,
+  heartbeat every 20 s). It also registers the `swarm`, `post_message`, `read_board` and
+  `swarm_wait` tools (the shared board + swarm tools use the optional legacy bridge when it
+  exists; the standalone deck does not depend on them).
+
+**Agents come from OpenCode — there are no Agent Deck role presets.** The **Agents**
+section lists the running OpenCode service's agents merged with a local scan of
+`~/.config/opencode/agents/**/*.md`, `<project>/.opencode/agents/**/*.md` and the built-in
+OpenCode agents (`build`, `plan`, `general`, `explore`, …), each tagged `custom` (◆) or
+`default` (◇). Pick an agent and **+ Delegate a task** (or press `+ New`) to create an
+OpenCode session for it with `POST /api/session` + `POST /api/session/{id}/prompt`; it
+appears under **Subagents** and **Goals** right away.
+
+The repo also ships two OpenCode slash commands, **`/plan`** and **`/teamwork`**, so you can
+activate Agent Deck from inside OpenCode:
 
 ```
 /plan <goal>       →  plan-only breakdown: worker briefs, risks, next prompt (no workers yet)
@@ -22,14 +38,12 @@ Workers are never created by hand.
 
 ## Requirements
 
-- **VS Code** 1.85 or newer (desktop).
-- **OpenCode CLI** 2.5.1 or newer, installed and authenticated (`opencode` on `PATH`, or
-  set `agentDeck.executable`). The CLI is what runs every worker process.
-- **Node.js 22+** on your `PATH` only if you package the VSIX from source (VS Code bundles
-  its own Node for the extension host). `git` is recommended for worktree isolation and the
-  *Modified Files* section.
-- **Windows 10/11** is the reference platform; macOS/Linux paths are handled where
-  practical.
+- **OpenCode CLI** 2.5.1 or newer, installed and authenticated (`opencode` on `PATH`).
+  Everything standalone runs through OpenCode's plugin host and local service.
+- **Node.js 22+** only if you package the optional VSIX / run the repo tests.
+  `git` is recommended for worktree isolation and the *Modified Files* section.
+- **VS Code** 1.85+ is **optional** — only for the legacy sidebar extension described at
+  the bottom of this file.
 
 ## Install from GitHub
 
@@ -40,42 +54,15 @@ git clone https://github.com/manjunath-27-idea/Agent-Deck.git
 cd Agent-Deck
 ```
 
-### 2. Build and install the VS Code extension (VSIX)
-
-No `npm install` is needed — the extension has no runtime dependencies.
-
-```powershell
-npx --yes @vscode/vsce package --no-dependencies
-code --install-extension agent-deck-0.2.0.vsix
-```
-
-(or in VS Code: **Extensions → `…` → Install from VSIX…**, then reload the window when
-prompted). The VSIX bundles the extension, the OpenCode plugin and the `/plan` +
-`/teamwork` command templates, so the next step can install everything from inside VS
-Code.
-
-### 3. Install the OpenCode plugin and slash commands
-
-In VS Code, open the Command Palette (`Ctrl+Shift+P`) and run:
-
-> **Agent Deck: Install OpenCode Swarm Plugin**
-
-That single command copies:
+### 2. Copy the plugin and slash commands
 
 | Files | Installed to (global OpenCode config) |
 | --- | --- |
 | `plugin/agent-deck-swarm/index.js`, `tui.tsx`, `README.md` | `~/.config/opencode/plugins/agent-deck-swarm/` |
 | `commands/plan.md`, `commands/teamwork.md` | `~/.config/opencode/commands/` |
 
-`index.js` is the orchestrator tool/session-feed part; `tui.tsx` is the OpenCode TUI part
-that renders Agent Deck inside OpenCode's own sidebar (`sidebar.content` slot). OpenCode
-hot-reloads local plugin sources, so adding `tui.tsx` to an already-running TUI normally
-takes effect within a second or two; if not, restart OpenCode.
-
 On Windows `~` is `%USERPROFILE%` (so `%USERPROFILE%\.config\opencode\…`); on macOS/Linux
 it is `~/.config/opencode/…`.
-
-#### Manual install (without the Command Palette)
 
 **PowerShell (Windows)**
 
@@ -95,52 +82,67 @@ cp plugin/agent-deck-swarm/* "$cfg/plugins/agent-deck-swarm/"
 cp commands/plan.md commands/teamwork.md "$cfg/commands/"
 ```
 
-OpenCode loads plugins and commands for **new sessions**. If the `swarm` tools or
-`/plan` + `/teamwork` do not show up, start a new OpenCode session or restart the
-OpenCode background service (`opencode` service — e.g. end the `opencode` process or
-restart the OpenCode app).
+### 3. Start OpenCode — the deck starts with it
 
-### 4. Open the Agent Deck sidebar
-
-Click the **Agent Deck** icon in the VS Code Activity Bar (left rail), or run
-**Agent Deck: Focus Agent Deck Sidebar** from the Command Palette. On activation the
-extension starts its loopback bridge and writes `~/.agent-deck/bridge.json`. The sidebar
-shows its idle screen with a bridge liveness line (`Bridge idle` until the plugin pushes
-its first feed).
-
-> Installed the VSIX while VS Code was already open? Run **Developer: Reload Window** so
-> the new extension activates and writes the bridge file.
-
-### 5. Connect OpenCode
-
-Open a terminal in the **project folder you want to work on** and start OpenCode (or
-reuse a session in that folder):
+Open a terminal in the **project folder you want to work on** and run:
 
 ```powershell
 opencode
 ```
 
-Keep the VS Code window with the Agent Deck sidebar open. With the plugin loaded, the
-session feed reaches the bridge and the sidebar replaces the idle screen with the
-**orchestrator card** (title, status pill, model, folder, live **tokens-left countdown**).
-That's the full connection: VS Code extension ⇄ `~/.agent-deck/bridge.json` ⇄ OpenCode
-plugin.
+That's it. OpenCode loads the plugin automatically (and hot-reloads local plugin sources,
+so an updated `tui.tsx` normally takes effect within a second or two). The Agent Deck block
+appears in OpenCode's own sidebar below its built-in sections: header (`◈ Agent Deck`,
+status dot, `+ New`, `▾`), orchestrator line, and the sections. No VS Code window, no
+bridge file, no manual activation.
 
-The same state now also renders **inside OpenCode itself**: the TUI sidebar shows an
-**Agent Deck** block (status dot, orchestrator line, `+ New`, `⋯`) followed by all 11
-sections (zero-count sections included) below OpenCode's built-in sidebar sections. Click
-a row to open the agent log in a TUI dialog, open a file in VS Code beside the editor, or
-open a link in the browser. Commands available from the OpenCode command palette:
-**Agent Deck: New agent**, **Agent Deck: Customize sections**, **Agent Deck: Swarm board**;
-the plugin also registers the global slash commands `/agent-deck` and `/swarm-board`.
+If the sidebar block or the `/plan` + `/teamwork` commands do not show up, start a new
+OpenCode session or restart the OpenCode background service (`opencode` service — e.g. end
+the `opencode` process or restart the OpenCode app).
 
 The deck is **scoped to the project folder of the session on screen**: opening another
 session in the same project shows the same deck, opening a session in a new project starts
 with an empty deck, and switching back restores that project's state. Changing the model
-of a session rebuilds its context meter from the new model's window. While a file or diff
-panel is open in OpenCode, a slim **◈ Agent Deck  Back to deck  + New** bar appears at the
-bottom of the main pane: **Back to deck** closes the panel and reveals the Agent Deck
-sidebar, **+ New** does that and starts the new-agent flow.
+of a session rebuilds its context meter from the new model's window.
+
+**What works standalone (no extension, no bridge):**
+
+- **Agents** — live OpenCode agents from the local service API merged with a local scan of
+  custom `.md` agents, marked `custom` (◆) vs `default` (◇).
+- **Sessions & workers** — recent sessions from the service API plus the live feed:
+  orchestrator card with tokens-left countdown, **Subagents**, **Goals**, **Background
+  Tasks**, **Artifacts / Documents / Uploads**, **Links / Pull Requests**, **Modified
+  Files**, **Skills**, **Side Questions** — all scoped to the current project folder.
+- **Delegation** — **+ New** or **+ Delegate a task** in an agent's dialog picks an
+  OpenCode agent and a task, creates a real OpenCode session (`POST /api/session`) and
+  starts it (`POST /api/session/{id}/prompt`). The worker appears under **Subagents** and
+  its task under **Goals**; click it to jump to its session.
+- **Section controls** — per-section `▾` menu (Hide section / See all N / Customize
+  sections…), persisted in the TUI plugin store.
+- **Optional extras** — the shared swarm board, agent logs and `swarm` tools use the legacy
+  loopback bridge when it exists; without it those dialogs simply report the bridge is
+  offline while the deck keeps working.
+
+### Optional: VS Code extension (legacy)
+
+A right-side VS Code sidebar extension (`local.agent-deck`) still lives in this repo and
+adds the original loopback bridge plus the `swarm` tools' worker manager. It is **not
+needed** for the standalone deck.
+
+```powershell
+npx --yes @vscode/vsce package --no-dependencies
+code --install-extension agent-deck-0.2.0.vsix
+```
+
+In VS Code, Command Palette (`Ctrl+Shift+P`) → **Agent Deck: Install OpenCode Swarm
+Plugin** copies the same plugin files and commands, then **Agent Deck: Focus Agent Deck
+Sidebar** (Activity Bar icon) starts the bridge and writes `~/.agent-deck/bridge.json`.
+With the extension running, the bridge additionally receives the plugin's session feed
+(`POST /api/bridge/sessions`).
+
+While a file or diff panel (or the full-screen diff route) is open in OpenCode, an `app`
+slot bar shows **Back to deck** and **+ New**: **Back to deck** closes the panel and
+reveals the Agent Deck sidebar, **+ New** does that and starts the new-agent flow.
 
 ## Activate Agent Deck in OpenCode (`/plan` and `/teamwork`)
 
@@ -185,24 +187,30 @@ slash commands are the easiest way to trigger that. They run inside OpenCode's p
   6. Verifies the combined result when workers report, runs the relevant tests, and gives
      you a short final report with files changed and follow-ups.
 
-### Typical first run
+### Typical first run (standalone)
 
-1. Open your project folder in VS Code; open the **Agent Deck** sidebar.
-2. Start `opencode` in the same folder (with the plugin installed).
-3. Run `/plan <goal>` to break the job into worker briefs, then `/teamwork <goal>`.
-4. Watch the sidebar: the orchestrator card's **tokens-left countdown** ticks down as the
-   session fills; each worker appears under **Subagents** / **Background Tasks** with its
-   role, live activity, token chip and log.
-5. Open **Swarm board** to read the orchestrator ↔ worker conversation, or post as
-   `@operator` to steer them.
+1. Copy the plugin + commands (step 2 above), open your project folder in a terminal and
+   run `opencode` — the **Agent Deck** block appears automatically in OpenCode's sidebar.
+2. See your OpenCode agents under **Agents**; pick one and press **+ New** (or **+ Delegate
+   a task** in its dialog), type the task, and it starts as a real OpenCode session.
+3. Watch the sidebar: the orchestrator card's **tokens-left countdown** ticks down as the
+   session fills; each delegated worker appears under **Subagents** / **Background Tasks**
+   with its agent, live activity, context chip and click-through to its session.
+4. Optionally run `/plan <goal>` to break the job into worker briefs, then `/teamwork
+   <goal>` (needs the optional bridge/`swarm` tools) to have the orchestrator manage a
+   swarm through the shared board.
 
 You can also skip `/plan` and use `/teamwork <goal>` directly, or simply ask your session
 in plain language to use the swarm tools.
 
-## What the sidebar shows
+## What the deck shows
 
-- **Idle screen** — minimal, opencode-style welcome with *Swarm board*, *Install swarm
-  plugin*, *Refresh* and a bridge liveness line. The header stays compact.
+In OpenCode's own sidebar (`tui.tsx`) the deck shows the header (`◈ Agent Deck`, status
+dot, `+ New`, `▾`), the orchestrator line and these sections (zero-count sections
+included): **Agents**, **Subagents**, **Background Tasks**, **Goals**, **Artifacts**,
+**Documents**, **Uploads**, **Links**, **Pull Requests**, **Side Questions**, **Skills
+Used**, and **Modified Files**. In the optional VS Code sidebar the same state appears as
+a webview with the cards and controls below.
 - **Orchestrator card** — the main OpenCode session that is running the swarm:
   - title, `Working` / `Idle` / `Retrying` pill, model, folder, steps, cost;
   - **token countdown** — `148k tokens left · of 200k · compacts at 170k`, a gauge with a
@@ -214,11 +222,15 @@ in plain language to use the swarm tools.
     ticking elapsed time.
 - **Quick actions** — `＋ New agent`, `Swarm board` (with board-head badge),
   `■ Stop all`, `☰ Customize sections` (shows `N hidden` when sections are unchecked).
-- **Grouped sections** (cards, each with a count, a `⋯` options button, and `See all N` /
+- **Grouped sections** (cards, each with a count, a `▾` options button, and `See all N` /
   `Show less` when overflowing). Once an OpenCode session is connected, every section stays
   visible even when empty — count `0` plus an empty-state line — until you hide it. The
-  `⋯` menu offers **Hide section**, **See all N / Show less** and **Customize sections…**;
+  `▾` menu offers **Hide section**, **See all N / Show less** and **Customize sections…**;
   hiding from it persists and shows `N hidden` on the quick action.
+  - **Agents** — the real OpenCode agents from the local service API merged with custom
+    `.md` agent files: `custom` (◆, amber) vs `default` (◇) badge, name, description and
+    origin/mode/file in the agent dialog, with **+ Delegate a task**. No Agent Deck role
+    presets.
   - **Subagents** — Agent Deck workers and observed child sessions, sorted active →
     queued → done → failed, with ✓ / ○ / ✕ / ◌ glyphs, role tag, activity line, elapsed
     time, and a per-agent token-spend `left` chip; inline `Stop` / `Log` actions.
@@ -250,33 +262,34 @@ in plain language to use the swarm tools.
 ## How it works
 
 ```
-┌──────────────────────────── opencode (main session) ───────────────────────────┐
-│  agent-deck-swarm plugin · /plan · /teamwork                                   │
-│   • index.js: tools swarm · post_message · read_board · swarm_wait              │
-│   • index.js: observes sessions/events, measures context usage, pushes a feed  │
-│   • tui.tsx: Agent Deck sections inside OpenCode's own TUI sidebar             │
-└───────────────┬─────────────────────────────────────────────▲──────────────────┘
-                │ HTTP + token (bridge.json)                   │ POST /api/swarm, /api/board, /api/bridge/sessions
-                ▼                                              │ GET /api/bridge/sidebar, /api/bridge/log, /api/board
-┌──────────────────────────── VS Code extension host ───────────────────────────┐
-│  MissionServer (loopback bridge only — no browser routes)                     │
-│  AgentManager — queue, worktrees, logs, swarm board, bridge feeds, orchestrator │
-│  AgentDeckProvider — right-side sidebar webview (media/main.js + style.css)     │
-└────────────────────────────────────────────────────────────────────────────────┘
+┌────────────────────────── opencode (main session) ──────────────────────────┐
+│  agent-deck-swarm plugin · /plan · /teamwork                                  │
+│   • index.js: observes events, measures context usage → native feed file      │
+│   • tui.tsx: Agent Deck sections inside OpenCode's own TUI sidebar            │
+│   • optional tools: swarm · post_message · read_board · swarm_wait            │
+└───────┬───────────────────────────────▲───────────────────────┬──────────────┘
+        │ reads ~/.agent-deck/          │ REST (Basic auth)     │ HTTP + token (optional legacy)
+        │   native-feeds/*.json         │ /api/session, /api/agent
+        ▼                               │                       ▼
+┌───────────────────┐      ┌────────────────────────┐   ┌──────────────────────────────┐
+│  tui.tsx sidebar  │◄─────│ OpenCode local service │   │ VS Code extension (optional) │
+│  (same process)   │      │ service.json 127.0.0.1 │   │ bridge.json · swarm board    │
+└───────────────────┘      └────────────────────────┘   └──────────────────────────────┘
 ```
 
-- **OpenCode TUI sidebar** — `tui.tsx` polls `GET /api/bridge/sidebar?dir=<session folder>`
-  every 2 s and renders the Agent Deck block into `sidebar.content`, so the features appear
-  inside OpenCode's own interface without a separate window. The scope follows the session
-  on screen, so every session of the same project shares one deck and a new project starts
-  empty. Section visibility and "see all" expansion persist in the TUI plugin store.
-  Clicking a subagent opens its log in a TUI dialog (or the child session); files call
-  `POST /api/bridge/open` to open in VS Code beside the editor; links/PRs open in the
-  browser; `+ New` walks through task → role → folder → worktree and calls
-  `POST /api/action { type: "spawnAgent" }`; `⋯` opens Hide section / See all / Customize
-  sections… (same choices as the VS Code sidebar). While a file/diff panel (or the
-  full-screen diff route) is open, an `app` slot bar shows **Back to deck** and **+ New**:
-  both close the panel and reveal the sidebar, `+ New` also starts the new-agent flow.
+- **OpenCode TUI sidebar** — `tui.tsx` polls the local OpenCode service API every 2 s
+  (`/api/session?directory=…`, `/api/session/active`, `/api/agent`) and reads the native
+  feed written by `index.js` from `~/.agent-deck/native-feeds/`, then renders the Agent
+  Deck block into `sidebar.content`, so the deck appears inside OpenCode's own interface
+  with no separate window and no VS Code. Scope follows the session on screen, so every
+  session of the same project shares one deck and a new project starts empty. Section
+  visibility and "see all" expansion persist in the TUI plugin store. Clicking an agent
+  opens its dialog; clicking a worker opens its OpenCode session; `+ New` creates a real
+  OpenCode session with the chosen agent and sends the task (`POST /api/session` +
+  `POST /api/session/{id}/prompt`); `▾` opens Hide section / See all / Customize
+  sections… When the optional bridge is running, agent logs, the shared board and file
+  opening in VS Code also work. Files that cannot be opened show their path; links open
+  in the browser when the bridge is present.
 
 - **Orchestrator selection** — tracked per project scope: an explicit coordinator wins;
   otherwise the scope keeps its sticky orchestrator. If the sticky session has run a swarm
@@ -290,13 +303,18 @@ in plain language to use the swarm tools.
   (`GET /api/experimental/session/{id}/context/usage`, Basic auth
   `opencode:<password>` from `~/.local/state/opencode/service.json`) with a model-limit
   estimate as fallback, tracks activity, touched files, links, skills and pending
-  questions, and debounces `POST /api/bridge/sessions` (complete snapshot per feed,
-  heartbeat every 20 s). The extension merges feeds newest-wins, prunes feeds older than
-  15 minutes, and treats the bridge as alive for 60 s after the last feed.
-- **Workers** — `swarm add` from the orchestrator creates Agent Deck agents (role preset,
-  brief, own worktree when requested, optional model). They run as local `opencode run`
-  processes under the queue/worktree engine; their reports go to the shared board, not
-  into the orchestrator's context.
+  questions, and debounces a snapshot written natively to
+  `~/.agent-deck/native-feeds/feed-<hash>.json` (complete snapshot per feed, heartbeat
+  every 20 s) for the standalone TUI. It also mirrors the same feed to the optional bridge
+  (`POST /api/bridge/sessions`); the extension merges feeds newest-wins, prunes feeds
+  older than 15 minutes, and treats the bridge as alive for 60 s after the last feed.
+- **Workers** — standalone, `+ New` / **+ Delegate a task** creates an OpenCode session
+  with the selected OpenCode agent, project folder and `metadata.agentDeck` marker and
+  prompts it. With the optional bridge/extension, `swarm add` from the orchestrator
+  additionally creates Agent Deck agents (role preset, brief, own worktree when requested,
+  optional model) that run as local `opencode run` processes under the extension's
+  queue/worktree engine; their reports go to the shared board, not into the
+  orchestrator's context.
 
 ## Use it
 
@@ -345,7 +363,7 @@ shows the live **tokens left** countdown as its context fills.
   worktree isolation, task, title, model). You do not need this for swarm workers.
 - **Stop all** — stop every running/queued Agent Deck agent.
 
-## Settings (`agentDeck.*`)
+## Settings (`agentDeck.*`, optional VS Code extension)
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -362,13 +380,13 @@ shows the live **tokens left** countdown as its context fills.
 
 | Symptom | Fix |
 | --- | --- |
-| Sidebar stays on `Bridge idle` | Open a terminal in the project folder and start `opencode` (a session must be running for the plugin to push a feed). Confirm `%USERPROFILE%\.config\opencode\plugins\agent-deck-swarm\index.js` exists and restart OpenCode / start a new session. |
-| Agent Deck block missing from OpenCode's TUI sidebar | Confirm `%USERPROFILE%\.config\opencode\plugins\agent-deck-swarm\tui.tsx` exists (run **Agent Deck: Install OpenCode Swarm Plugin** again) and restart OpenCode. If the block says `Offline`, open the Agent Deck sidebar in VS Code so the bridge runs. Set `AGENT_DECK_TUI_DEBUG=1` or create `~/.agent-deck/tui-debug.flag` for a trace at `~/.agent-deck/tui-debug.log`. |
+| Agent Deck block missing from OpenCode's TUI sidebar | Confirm `%USERPROFILE%\.config\opencode\plugins\agent-deck-swarm\index.js` and `tui.tsx` exist, then start a new OpenCode session or restart the OpenCode service. The deck is standalone — it does **not** need VS Code or `bridge.json`. For a trace set `AGENT_DECK_TUI_DEBUG=1` or create `~/.agent-deck/tui-debug.flag` and check `~/.agent-deck/tui-debug.log`. |
+| Deck is empty / no sessions shown | The deck reads the project folder of the session on screen. Open a session in your project, or check that `~/.local/state/opencode/service.json` exists (the plugin's local API descriptor) and that `~/.agent-deck/native-feeds/` is being written (heartbeat every 20 s). |
+| `+ New` says the OpenCode service is not reachable | The local OpenCode service is still starting; wait a second and retry. Agents are still listed from disk in the meantime. |
 | `/plan` and `/teamwork` do not appear in OpenCode | Check that `plan.md` and `teamwork.md` are in `%USERPROFILE%\.config\opencode\commands\` (or `~/.config/opencode/commands/`). Restart the OpenCode background service or start a new session. |
-| `/teamwork` says the `swarm` tool is missing | Run **Agent Deck: Install OpenCode Swarm Plugin** again, reload VS Code, then start a **new** OpenCode session (plugins load per session). |
-| Sidebar still looks like the old version | **Developer: Reload Window** in VS Code; the extension activates on startup and the old window keeps the previous code. |
-| `opencode` executable not found | Set `agentDeck.executable` to the full path of your `opencode` binary (e.g. `C:\Users\<you>\AppData\Roaming\npm\opencode.cmd`) or add it to `PATH`. |
-| `~/.agent-deck/bridge.json` missing | It exists only while VS Code with the Agent Deck extension is running. Reload the VS Code window. |
+| `/teamwork` says the `swarm` tool is missing | Start a **new** OpenCode session (plugins load per session). The `swarm` tools need the plugin loaded; the shared board/agent logs additionally need the optional bridge. |
+| Swarm board / agent log says the bridge is offline | Those extras need the optional VS Code extension running (it writes `~/.agent-deck/bridge.json`). The standalone deck (Agents, Subagents, Goals, files, delegation) works without it. |
+| VS Code sidebar stays on `Bridge idle` (legacy) | Open a terminal in the project folder and start `opencode`; confirm the plugin is installed and start a new session. Reload the VS Code window if the extension was just installed. |
 
 ## Bridge protocol (v2, loopback only)
 
@@ -381,7 +399,7 @@ in constant time; anything else gets `403`. All responses are `Cache-Control: no
 | --- | --- |
 | `POST /api/bridge/sessions` | Session feed pushed by the plugin: `{ feedId, protocol: 2, directory, pid, at, sessions[] }` (≤ 768 KB). Replaces that feed's snapshot. |
 | `GET /api/bridge/state` | Merged feeds, orchestrator and current git summary (debug / tests). Optional `?dir=<folder>` scopes sessions, agents and orchestrator to that project. |
-| `GET /api/bridge/sidebar` | Compact state for the OpenCode TUI sidebar: orchestrator, derived sections, modified files, agents, folders, presets, counts. The TUI passes `?dir=<session folder>` so each project gets its own deck. |
+| `GET /api/bridge/sidebar` | Compact state for the legacy VS Code sidebar view of the TUI plugin: orchestrator, derived sections, modified files, agents, folders, presets, counts (the standalone TUI plugin does not use it). |
 | `GET /api/bridge/log?id=` | Agent log text (latest 120,000 chars) for the TUI log dialog. |
 | `POST /api/bridge/open` | Open `{ path, base }` in VS Code beside the editor or `{ url }` (http/https) in the browser, triggered from the TUI sidebar. |
 | `GET /api/bridge/ping`, `GET /api/swarm/ping` | `{ ok, app, pid, protocol: 2, hasPlugin }`. |

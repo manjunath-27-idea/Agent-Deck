@@ -1,23 +1,21 @@
 /**
- * Agent Deck swarm plugin for OpenCode.
+ * Agent Deck plugin for OpenCode — standalone (no VS Code extension needed).
  *
- * Gives the coordinator (your main OpenCode session) and its swarm workers a
- * shared message board and a way to deploy/monitor workers in Agent Deck:
+ * Starts automatically with OpenCode. The TUI sidebar reads OpenCode's agents,
+ * sessions and delegation directly from the local OpenCode service API, plus a
+ * live session feed this server plugin writes to ~/.agent-deck/native-feeds/.
  *
  *   swarm        status | models | title | add | kill | model
  *   post_message post to the shared board (wakes @mentioned workers)
  *   read_board   read board history
  *   swarm_wait   coordinator long-poll: block until someone @mentions you
  *
- * Bridge protocol (v2): loopback HTTP to the Agent Deck bridge. The port +
- * token live in ~/.agent-deck/bridge.json (override with AGENT_DECK_BRIDGE_FILE),
- * written by the Agent Deck VS Code extension while it is running.
- *
  * Besides the tool calls, the plugin observes the OpenCode event stream
- * (`ctx.event.subscribe`) and pushes a live session feed to the bridge
- * (`POST /api/bridge/sessions`): session status, cumulative tokens, the exact
- * context-window usage (counted down in the Agent Deck sidebar), tool activity,
- * touched files, links, skills and pending questions.
+ * (`ctx.event.subscribe`) and writes a live session feed (debounced, heartbeat
+ * every 20 s): session status, cumulative tokens, exact context-window usage,
+ * tool activity, touched files, links, skills and pending questions. The feed
+ * is also mirrored to the optional legacy bridge when it exists
+ * (`POST /api/bridge/sessions`).
  */
 
 import { Plugin } from '@opencode/plugin';
@@ -58,15 +56,33 @@ function readBridge() {
     parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (e) {
     throw new Error(
-      'Agent Deck is not running: no bridge file at ' +
+      'Agent Deck bridge is offline (no bridge file at ' +
         file +
-        '. Ask the operator to open Agent Deck in VS Code (the Agent Deck sidebar) and try again.'
+        '). The standalone sidebar does not need it; the shared board and swarm tools require the Agent Deck bridge.'
     );
   }
   if (!parsed || !parsed.port || !parsed.token) {
-    throw new Error('Agent Deck bridge file is invalid. Ask the operator to reopen Agent Deck in VS Code.');
+    throw new Error('Agent Deck bridge file is invalid.');
   }
   return parsed;
+}
+
+/** Native TUI feed file (no VS Code needed): ~/.agent-deck/native-feeds/feed-<hash>.json */
+function writeNativeFeed(body) {
+  try {
+    const dir = path.join(os.homedir(), '.agent-deck', 'native-feeds');
+    fs.mkdirSync(dir, { recursive: true });
+    const key = normDir(body.directory);
+    let h = 2166136261;
+    for (let i = 0; i < key.length; i++) {
+      h ^= key.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    const file = path.join(dir, 'feed-' + (h >>> 0).toString(16) + '.json');
+    fs.writeFileSync(file, JSON.stringify(body));
+  } catch (e) {
+    /* best effort */
+  }
 }
 
 function request(method, pathname, body, timeoutMs) {
@@ -414,6 +430,7 @@ function createSessionFeed({ ctx, workspaceDir }) {
         skills: [],
         questions: [],
         usedSwarm: false,
+        metadata: null,
         _live: false,
         _stepUsed: 0,
         _stepCount: 0,
@@ -552,6 +569,7 @@ function createSessionFeed({ ctx, workspaceDir }) {
       skills: rec.skills.slice(0, 10),
       questions: rec.questions.slice(0, 6),
       usedSwarm: rec.usedSwarm,
+      metadata: rec.metadata || null,
     };
   }
 
@@ -589,10 +607,11 @@ function createSessionFeed({ ctx, workspaceDir }) {
     const hash = JSON.stringify(list);
     if (!heartbeat && hash === lastHash) return;
     lastHash = hash;
+    writeNativeFeed(body);
     try {
       await request('POST', '/api/bridge/sessions', body, 8000);
     } catch (e) {
-      /* Agent Deck is not running — try again on the next event or heartbeat */
+      /* Agent Deck is not running — the native TUI sidebar reads the feed file instead */
     }
   }
 
@@ -670,6 +689,7 @@ function createSessionFeed({ ctx, workspaceDir }) {
         rec._live = true;
         if (dir) rec.directory = String(dir);
         if (d.title) rec.title = str(d.title, 120);
+        if (d.metadata && typeof d.metadata === 'object') rec.metadata = d.metadata;
         if (!rec.createdAt) rec.createdAt = t;
         rec.updatedAt = Math.max(rec.updatedAt, t);
         schedulePush();
@@ -924,6 +944,7 @@ function createSessionFeed({ ctx, workspaceDir }) {
       if (!live) {
         if (item.title) rec.title = str(item.title, 120);
         if (item.parentID) rec.parentID = String(item.parentID);
+        if (item.metadata && typeof item.metadata === 'object') rec.metadata = item.metadata;
         if (item.agent) rec.agent = str(item.agent, 40);
         if (item.model && typeof item.model === 'object') {
           rec.model = {
@@ -1021,7 +1042,7 @@ function createSessionFeed({ ctx, workspaceDir }) {
 // ------------------------------------------------------------------ the plugin
 
 const SWARM_DESCRIPTION = [
-  'Operate an Agent Deck swarm — the coordinator (your main OpenCode session) deploys opencode workers that appear live in the Agent Deck sidebar panel of VS Code.',
+  'Operate an Agent Deck swarm — the coordinator (your main OpenCode session) deploys opencode workers that appear live in the Agent Deck sidebar inside OpenCode.',
   'Workers are NOT a fixed team: create only the roles this job needs, one role per worker, unused roles are never deployed. Each worker has its own fresh conversation + workspace, sees only its brief, and talks to you ONLY through the shared board (post_message / read_board / swarm_wait).',
   'Actions:',
   '- status: list workers (working / waiting / stopped / killed), board head. Call this first to see what already exists.',

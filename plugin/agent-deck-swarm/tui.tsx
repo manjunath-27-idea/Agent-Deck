@@ -29,6 +29,7 @@ const PROTOCOL = 2
 const POLL_MS = 2000
 
 const SECTION_DEFS = [
+  { id: "agents", title: "Agents", glyph: "◆", empty: "No OpenCode agents found — add .md files in ~/.config/opencode/agents or .opencode/agents" },
   { id: "subagents", title: "Subagents", glyph: "◈", empty: "No subagents yet — workers the orchestrator deploys appear here" },
   { id: "background", title: "Background Tasks", glyph: "◷", empty: "No background tasks" },
   { id: "goals", title: "Goals", glyph: "◎", empty: "No goals yet" },
@@ -44,6 +45,7 @@ const SECTION_DEFS = [
 
 // Checklist order mirrors the "Customize Sections" list in the VS Code sidebar.
 const CHECKLIST_ORDER = [
+  "agents",
   "pullRequests",
   "subagents",
   "sideQuestions",
@@ -102,7 +104,7 @@ function readBridgeInfo(): any {
 
 function bridgeRequest(method: string, pathname: string, body?: any, timeoutMs?: number): Promise<any> {
   const info = readBridgeInfo()
-  if (!info) return Promise.reject(new Error("Agent Deck is not running (no bridge file). Open the Agent Deck sidebar in VS Code."))
+  if (!info) return Promise.reject(new Error("Agent Deck bridge is offline — optional connectivity for the shared board and agent logs."))
   const payload = body === undefined || body === null ? null : JSON.stringify(body)
   const limit = timeoutMs || 3000
   return new Promise((resolve, reject) => {
@@ -164,13 +166,17 @@ function arr(value: any): any[] {
 }
 
 function capOf(id: string) {
-  return id === "subagents" ? 5 : 4
+  if (id === "subagents") return 5
+  if (id === "agents") return 6
+  return 4
 }
 
 function sectionItems(data: any, id: string): any[] {
   if (!data) return []
   const sec = data.sections || {}
   switch (id) {
+    case "agents":
+      return arr(sec.agents)
     case "subagents":
       return arr(sec.subagents)
     case "background":
@@ -223,6 +229,554 @@ function fmtK(n: any) {
 function stripAnsi(text: any) {
   return String(text == null ? "" : text).replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "")
 }
+
+// ------------------------------------------------------------------ agents
+// Agent catalog comes straight from OpenCode: custom .md agents in
+// ~/.config/opencode/agents and <folder>/.opencode/agents, plus OpenCode's
+// built-in agents. This works without the VS Code bridge.
+
+const BUILTIN_AGENTS = [
+  { id: "build", glyph: "⚒", description: "OpenCode default coding agent", mode: "primary" },
+  { id: "plan", glyph: "◎", description: "Plan without editing project files", mode: "primary" },
+  { id: "general", glyph: "◈", description: "Multi-step research and work (subagent)", mode: "subagent" },
+  { id: "explore", glyph: "🔎", description: "Read-only codebase and web exploration (subagent)", mode: "subagent" },
+]
+
+function opencodeConfigDir() {
+  const xdg = String(process.env.XDG_CONFIG_HOME || "").trim()
+  return xdg ? path.join(xdg, "opencode") : path.join(os.homedir(), ".config", "opencode")
+}
+
+function parseAgentMeta(text: string) {
+  const raw = String(text || "").replace(/^\uFEFF/, "")
+  const m = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/)
+  if (!m) return { meta: {} as any, body: raw.trim() }
+  const meta: any = {}
+  for (const line of m[1].split(/\r?\n/)) {
+    const kv = line.match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/)
+    if (!kv) continue
+    let v: any = kv[2].trim()
+    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1)
+    if (v === "true") v = true
+    else if (v === "false") v = false
+    meta[kv[1]] = v
+  }
+  return { meta, body: m[2].trim() }
+}
+
+function walkAgentFiles(dir: string, out: string[], depth: number) {
+  let entries: any[]
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return
+  }
+  for (const ent of entries) {
+    const full = path.join(dir, ent.name)
+    if (ent.isDirectory()) {
+      if (depth < 4) walkAgentFiles(full, out, depth + 1)
+    } else if (ent.isFile() && /\.md$/i.test(ent.name)) {
+      out.push(full)
+    }
+  }
+}
+
+function readAgentRoot(dir: string, where: string, byId: Map<string, any>) {
+  const files: string[] = []
+  walkAgentFiles(dir, files, 0)
+  files.sort()
+  for (const file of files) {
+    let text = ""
+    try {
+      text = fs.readFileSync(file, "utf8")
+    } catch {
+      continue
+    }
+    const { meta, body } = parseAgentMeta(text)
+    const rel = path.relative(dir, file).replace(/\\/g, "/").replace(/\.md$/i, "")
+    const id = String(meta.name || rel).trim()
+    if (!id || meta.disabled === true || meta.hidden === true) continue
+    const first = String(meta.description || body.split(/\r?\n/)[0] || "Custom OpenCode agent").replace(/\s+/g, " ").trim()
+    byId.set(id, {
+      id,
+      origin: "custom",
+      where,
+      file,
+      mode: String(meta.mode || "primary"),
+      description: first.length > 110 ? first.slice(0, 109) + "…" : first,
+    })
+  }
+}
+
+function discoverOpencodeAgents(folder?: string) {
+  const byId = new Map<string, any>()
+  readAgentRoot(path.join(opencodeConfigDir(), "agents"), "global", byId)
+  if (folder) readAgentRoot(path.join(folder, ".opencode", "agents"), "project", byId)
+  for (const b of BUILTIN_AGENTS) {
+    if (!byId.has(b.id)) byId.set(b.id, { ...b, origin: "default", where: "builtin" })
+  }
+  return Array.from(byId.values()).sort((a: any, b: any) =>
+    a.origin === b.origin ? String(a.id).localeCompare(String(b.id)) : a.origin === "custom" ? -1 : 1,
+  )
+}
+
+// ----------------------------------------------------------- native backend
+// The deck starts with OpenCode itself — no VS Code extension or bridge is
+// required. Data comes from two local sources:
+//   1. the OpenCode service on 127.0.0.1 (descriptor in service.json): agents,
+//      sessions, active status, and creating/delegating sessions;
+//   2. ~/.agent-deck/native-feeds/feed-<hash>.json, written by the server part
+//      of this plugin (index.js) with the live per-session feed (status,
+//      activity, context usage, touched files, links, skills, questions).
+
+function normDir(p: any) {
+  return String(p || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()
+}
+
+function pidAlive(pid: any) {
+  const id = Number(pid) || 0
+  if (!id) return false
+  try {
+    process.kill(id, 0)
+    return true
+  } catch (err: any) {
+    return Boolean(err && err.code === "EPERM")
+  }
+}
+
+function serviceInfo(): any | null {
+  const home = os.homedir()
+  const files: string[] = []
+  if (process.env.XDG_STATE_HOME) files.push(path.join(process.env.XDG_STATE_HOME, "opencode", "service.json"))
+  files.push(path.join(home, ".local", "state", "opencode", "service.json"))
+  if (process.env.LOCALAPPDATA) files.push(path.join(process.env.LOCALAPPDATA, "opencode", "service.json"))
+  for (const f of files) {
+    try {
+      const j = JSON.parse(fs.readFileSync(f, "utf8"))
+      if (j && j.url && j.password) return { url: String(j.url).replace(/\/+$/, ""), password: String(j.password) }
+    } catch {
+      /* try next */
+    }
+  }
+  return null
+}
+
+function apiErrorText(data: any, raw: string, status: number) {
+  const err = data && (data.error || data.message)
+  if (typeof err === "string") return err
+  if (err && typeof err === "object") return String(err.message || err.error || JSON.stringify(err))
+  return raw ? String(raw).slice(0, 160) : "HTTP " + status
+}
+
+function apiFetch(svc: any, method: string, pathname: string, body?: any, timeoutMs?: number): Promise<any> {
+  return new Promise((resolve, reject) => {
+    let u: any
+    try {
+      u = new URL(pathname, svc.url)
+    } catch (err: any) {
+      return reject(new Error(String((err && err.message) || err)))
+    }
+    const payload = body === undefined || body === null ? null : JSON.stringify(body)
+    const req = http.request(
+      {
+        host: u.hostname,
+        port: Number(u.port) || 80,
+        path: u.pathname + u.search,
+        method,
+        headers: {
+          authorization: "Basic " + Buffer.from("opencode:" + svc.password).toString("base64"),
+          ...(payload ? { "content-type": "application/json", "content-length": Buffer.byteLength(payload) } : {}),
+        },
+      },
+      (res: any) => {
+        const chunks: any[] = []
+        res.on("data", (c: any) => chunks.push(c))
+        res.on("end", () => {
+          const raw = Buffer.concat(chunks).toString("utf8")
+          let data: any = null
+          try {
+            data = raw ? JSON.parse(raw) : null
+          } catch {
+            data = null
+          }
+          if (res.statusCode >= 400) return reject(new Error(apiErrorText(data, raw, res.statusCode)))
+          resolve(data)
+        })
+      },
+    )
+    req.setTimeout(timeoutMs || 2500, () => req.destroy(new Error("OpenCode did not answer in time")))
+    req.on("error", (err: any) => reject(new Error(String((err && err.message) || err))))
+    if (payload) req.write(payload)
+    req.end()
+  })
+}
+
+function locationQuery(dir: string) {
+  return dir ? "location[directory]=" + encodeURIComponent(dir) : ""
+}
+
+function readNativeFeed(dir: string): any | null {
+  const folder = normDir(dir)
+  const feedsDir = path.join(os.homedir(), ".agent-deck", "native-feeds")
+  let names: string[] = []
+  try {
+    names = fs.readdirSync(feedsDir).filter((f) => f.endsWith(".json"))
+  } catch {
+    return null
+  }
+  const now = Date.now()
+  let best: any = null
+  let bestScore = -1
+  for (const name of names) {
+    let feed: any
+    try {
+      feed = JSON.parse(fs.readFileSync(path.join(feedsDir, name), "utf8"))
+    } catch {
+      continue
+    }
+    if (!feed || !Array.isArray(feed.sessions)) continue
+    if (feed.pid && !pidAlive(feed.pid)) continue
+    const fdir = normDir(feed.directory || "")
+    let score = 1
+    if (folder && fdir) {
+      if (fdir === folder) score = 4
+      else if (folder.startsWith(fdir + "/") || fdir.startsWith(folder + "/")) score = 2
+      else continue
+    }
+    if (now - (Number(feed.at) || 0) < 60000) score += 1
+    if (score > bestScore || (score === bestScore && best && (Number(feed.at) || 0) > (Number(best.at) || 0))) {
+      best = feed
+      bestScore = score
+    }
+  }
+  return best
+}
+
+/** OpenCode agents from the service, with custom .md agents marked via local scan. */
+async function fetchNativeAgents(svc: any, dir: string): Promise<any[]> {
+  const local = discoverOpencodeAgents(dir)
+  const custom = new Map<string, any>()
+  for (const a of local) if (a.origin === "custom") custom.set(a.id, a)
+  if (svc) {
+    try {
+      const q = locationQuery(dir)
+      const res = await apiFetch(svc, "GET", "/api/agent" + (q ? "?" + q : ""))
+      const list = res && Array.isArray(res.data) ? res.data : []
+      if (list.length) {
+        return list
+          .filter((a: any) => a && a.id && !a.hidden)
+          .map((a: any) => {
+            const c = custom.get(String(a.id))
+            return {
+              id: String(a.id),
+              name: String(a.name || a.id),
+              description: String(a.description || "").replace(/\s+/g, " ").trim(),
+              mode: String(a.mode || "primary"),
+              origin: c ? "custom" : "default",
+              where: c ? c.where : "builtin",
+              file: c ? c.file : "",
+            }
+          })
+          .sort((a: any, b: any) =>
+            a.origin === b.origin ? a.id.localeCompare(b.id) : a.origin === "custom" ? -1 : 1,
+          )
+      }
+    } catch {
+      /* fall back to file discovery */
+    }
+  }
+  return local.map((a: any) => ({ ...a, name: a.label || a.id }))
+}
+
+function inScopeDir(dir: any, rootKey: string) {
+  const d = normDir(dir)
+  return !rootKey || !d || d === rootKey || d.startsWith(rootKey + "/") || rootKey.startsWith(d + "/")
+}
+
+function nativeSections(orch: any, sessions: any[], dir: string) {
+  const oid = orch ? orch.sessionID : ""
+  const sources: any[] = []
+  if (orch) sources.push({ s: orch, source: "orchestrator" })
+  for (const s of sessions) {
+    if (s.sessionID === oid) continue
+    const meta = s.metadata && s.metadata.agentDeck
+    const source = (meta && (meta.title || meta.agent)) || (s.worker || s.parentID ? s.title || "agent" : s.title || "session")
+    sources.push({ s, source: String(source) })
+  }
+  const isUpload = (p: string) =>
+    /\.(png|jpe?g|gif|webp|svg|bmp|ico|pdf|zip|gz|tar|mp4|mov|webm|mp3|wav|csv|xlsx|docx|pptx)$/i.test(p)
+  const isDoc = (p: string) => /\.(md|mdx|markdown|txt|rst|adoc)$/i.test(p)
+  const isPr = (u: string) =>
+    /^https?:\/\/(?:www\.)?(?:github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+|gitlab\.com\/.+\/merge_requests\/\d+|bitbucket\.org\/.+\/pull-requests\/\d+)/i.test(u)
+
+  const artifacts: any[] = []
+  const modifiedFiles: any[] = []
+  const fileSeen = new Set<string>()
+  for (const { s, source } of sources) {
+    for (const f of s.files || []) {
+      const p = typeof f === "string" ? f : f && f.path
+      if (!p) continue
+      const clean = String(p).replace(/\\/g, "/")
+      const key = clean.toLowerCase()
+      if (!fileSeen.has(key)) {
+        fileSeen.add(key)
+        const kind = isUpload(clean) ? "upload" : isDoc(clean) ? "document" : "artifact"
+        artifacts.push({ path: clean, name: baseName(clean), source, kind })
+      }
+      if (modifiedFiles.length < 60 && !modifiedFiles.some((m) => m.path.toLowerCase() === key)) {
+        modifiedFiles.push({
+          path: clean,
+          name: baseName(clean),
+          status: "M",
+          base: s.directory || dir || "",
+          sessionID: s.sessionID,
+        })
+      }
+    }
+  }
+  const links: any[] = []
+  const linkSeen = new Set<string>()
+  for (const { s, source } of sources) {
+    for (const u of s.links || []) {
+      const key = String(u).toLowerCase()
+      if (!u || linkSeen.has(key)) continue
+      linkSeen.add(key)
+      links.push({ url: String(u), source, pr: isPr(String(u)) })
+    }
+  }
+  const skills: any[] = []
+  const skillSeen = new Set<string>()
+  for (const { s, source } of sources) {
+    for (const k of s.skills || []) {
+      const name = String(typeof k === "string" ? k : (k && k.name) || "")
+      if (!name || skillSeen.has(name.toLowerCase())) continue
+      skillSeen.add(name.toLowerCase())
+      skills.push({ name, source })
+    }
+  }
+  const questions: any[] = []
+  for (const { s, source } of sources) {
+    for (const q of s.questions || []) {
+      const text = String(typeof q === "string" ? q : (q && q.text) || "")
+      if (text) questions.push({ text, source, ts: (q && q.ts) || null })
+    }
+  }
+  const goals: any[] = []
+  const goalSeen = new Set<string>()
+  const pushGoal = (text: any, source: string) => {
+    const t = String(text || "").split(/\r?\n/)[0].replace(/\s+/g, " ").trim().slice(0, 90)
+    if (!t || goalSeen.has(t.toLowerCase())) return
+    goalSeen.add(t.toLowerCase())
+    goals.push({ text: t, source })
+  }
+  if (orch && orch.title) pushGoal(orch.title, "session")
+
+  const subagents: any[] = []
+  for (const s of sessions) {
+    if (s.sessionID === oid) continue
+    if (!s.worker && !s.parentID) continue
+    const meta = s.metadata && s.metadata.agentDeck
+    const state = s.status === "busy" ? "active" : s.outcome === "failed" ? "failed" : "done"
+    subagents.push({
+      kind: "session",
+      sessionID: s.sessionID,
+      label: s.title || (meta && meta.title) || "Subagent",
+      title: s.title || (meta && meta.title) || "Subagent",
+      state,
+      agent: s.agent || "",
+      model: s.modelName || "",
+      context: s.context || null,
+      updatedAt: s.updatedAt || 0,
+    })
+    if (meta && meta.task) pushGoal(meta.task, meta.agent ? "agent · " + meta.agent : "agent")
+  }
+  const rank: Record<string, number> = { active: 0, queued: 1, done: 2, failed: 4 }
+  subagents.sort((a, b) => (rank[a.state] ?? 9) - (rank[b.state] ?? 9) || (b.updatedAt || 0) - (a.updatedAt || 0))
+
+  const backgroundTasks: any[] = []
+  for (const s of sessions) {
+    if (s.sessionID === oid || s.status !== "busy") continue
+    backgroundTasks.push({
+      kind: "session",
+      sessionID: s.sessionID,
+      label: s.title || "OpenCode session",
+      state: "active",
+      activity: s.activity || { kind: "working" },
+      since: s.startedAt || s.updatedAt || null,
+    })
+  }
+
+  return {
+    sections: {
+      subagents,
+      backgroundTasks,
+      goals,
+      artifacts,
+      documents: artifacts.filter((a) => a.kind === "document"),
+      uploads: artifacts.filter((a) => a.kind === "upload"),
+      links,
+      pullRequests: links.filter((l) => l.pr).map((l) => ({ url: l.url, source: l.source })),
+      questions,
+      skills,
+    },
+    modifiedFiles,
+  }
+}
+
+async function fetchNativeSidebar(
+  svc: any,
+  dir: string,
+  currentSessionID: string,
+  cachedAgents?: any[],
+): Promise<any> {
+  const feed = readNativeFeed(dir)
+  const feedMap = new Map<string, any>()
+  for (const rec of (feed && feed.sessions) || []) {
+    if (rec && rec.sessionID) feedMap.set(String(rec.sessionID), rec)
+  }
+  const agents = cachedAgents || (await fetchNativeAgents(svc, dir))
+
+  let apiSessions: any[] = []
+  let activeMap: Record<string, any> = {}
+  let apiOk = false
+  if (svc) {
+    try {
+      const q = (dir ? "directory=" + encodeURIComponent(dir) + "&" : "") + "limit=40"
+      const [listRes, activeRes] = await Promise.all([
+        apiFetch(svc, "GET", "/api/session?" + q),
+        apiFetch(svc, "GET", "/api/session/active").catch(() => null),
+      ])
+      apiSessions = listRes && Array.isArray(listRes.data) ? listRes.data : []
+      activeMap = (activeRes && activeRes.data && typeof activeRes.data === "object" ? activeRes.data : {}) || {}
+      apiOk = true
+    } catch {
+      apiOk = false
+    }
+  }
+  if (!apiOk && !feed) throw new Error("OpenCode service is not reachable yet — is OpenCode running?")
+
+  const rootKey = normDir(dir)
+  const byId = new Map<string, any>()
+  const blank = (rec: any) => {
+    const metadata = rec.metadata && typeof rec.metadata === "object" ? rec.metadata : null
+    return {
+      metadata,
+      worker: Boolean(metadata && metadata.agentDeck && metadata.agentDeck.worker),
+      files: Array.isArray(rec.files) ? rec.files : [],
+      links: Array.isArray(rec.links) ? rec.links : [],
+      skills: Array.isArray(rec.skills) ? rec.skills : [],
+      questions: Array.isArray(rec.questions) ? rec.questions : [],
+      context: rec.context || null,
+      steps: rec.steps || 0,
+      compacted: Boolean(rec.compacted),
+      activity: rec.activity || null,
+      usedSwarm: Boolean(rec.usedSwarm),
+      error: rec.error || null,
+    }
+  }
+  for (const item of apiSessions) {
+    if (!item || !item.id) continue
+    const sdir = (item.location && item.location.directory) || item.directory || dir
+    if (!inScopeDir(sdir, rootKey)) continue
+    const rec = feedMap.get(String(item.id)) || {}
+    const tm = item.time && typeof item.time === "object" ? item.time : {}
+    const modelObj = item.model && typeof item.model === "object" ? item.model : null
+    const modelId = modelObj ? String(modelObj.id || modelObj.modelID || "") : ""
+    const base = blank(rec)
+    const metadata = item.metadata && typeof item.metadata === "object" ? item.metadata : base.metadata
+    byId.set(String(item.id), {
+      ...base,
+      sessionID: String(item.id),
+      title: String(item.title || rec.title || "Untitled session"),
+      directory: String(sdir || ""),
+      parentID: item.parentID ? String(item.parentID) : rec.parentID || null,
+      agent: String(item.agent || rec.agent || ""),
+      model: rec.model || (modelObj ? { providerID: String(modelObj.providerID || ""), id: modelId, variant: String(modelObj.variant || "") } : null),
+      modelName: rec.modelName || modelId || "",
+      status: activeMap[item.id] || rec.status === "busy" || rec.status === "retry" ? "busy" : "idle",
+      outcome: item.outcome || rec.outcome || null,
+      createdAt: Number(tm.created) || rec.createdAt || 0,
+      startedAt: rec.startedAt || null,
+      endedAt: rec.endedAt || null,
+      updatedAt: Math.max(Number(tm.updated) || 0, rec.updatedAt || 0),
+      metadata,
+      worker: Boolean(metadata && metadata.agentDeck && metadata.agentDeck.worker),
+    })
+  }
+  for (const [sid, rec] of feedMap) {
+    if (byId.has(sid)) continue
+    const sdir = rec.directory || dir || ""
+    if (!inScopeDir(sdir, rootKey)) continue
+    const base = blank(rec)
+    byId.set(sid, {
+      ...base,
+      sessionID: sid,
+      title: String(rec.title || "Untitled session"),
+      directory: String(sdir),
+      parentID: rec.parentID || null,
+      agent: String(rec.agent || ""),
+      model: rec.model || null,
+      modelName: rec.modelName || "",
+      status: rec.status === "busy" || rec.status === "retry" ? "busy" : "idle",
+      outcome: rec.outcome || null,
+      createdAt: rec.createdAt || 0,
+      startedAt: rec.startedAt || null,
+      endedAt: rec.endedAt || null,
+      updatedAt: rec.updatedAt || 0,
+    })
+  }
+
+  const all = Array.from(byId.values()).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+  let orch: any = currentSessionID ? byId.get(currentSessionID) || null : null
+  if (!orch) {
+    const tops = all.filter((s) => !s.parentID && !s.worker)
+    const pool = tops.length ? tops : all
+    orch = pool.find((s) => s.status === "busy") || pool[0] || null
+  }
+  const derived = nativeSections(orch, all, dir)
+  const sections = { ...derived.sections, agents }
+  const ctx = orch && orch.context && orch.context.limit
+    ? {
+        ...orch.context,
+        remaining: Math.max(0, (Number(orch.context.limit) || 0) - (Number(orch.context.used) || 0)),
+      }
+    : null
+  return {
+    ok: true,
+    native: true,
+    protocol: 0,
+    alive: true,
+    at: Date.now(),
+    hasContent: Boolean(orch) || all.length > 0,
+    orchestrator: orch
+      ? {
+          sessionID: orch.sessionID,
+          title: orch.title,
+          directory: orch.directory,
+          status: orch.status === "busy" ? "busy" : "idle",
+          outcome: orch.outcome,
+          agent: orch.agent,
+          model: orch.model,
+          modelName: orch.modelName,
+          context: ctx,
+          steps: orch.steps || 0,
+          compacted: Boolean(orch.compacted),
+          usedSwarm: Boolean(orch.usedSwarm),
+          updatedAt: orch.updatedAt || null,
+        }
+      : null,
+    sections,
+    modifiedFiles: derived.modifiedFiles,
+    git: { dir: dir || (orch && orch.directory) || "", at: Date.now() },
+    agents: [],
+    counts: { running: derived.sections.backgroundTasks.length, queued: 0, done: 0, failed: 0 },
+    swarm: { title: "", head: 0, count: 0, activeWorkers: derived.sections.backgroundTasks.length, waitingWorkers: 0 },
+    folders: dir ? [{ name: baseName(dir), path: dir, isGit: false }] : [],
+    config: { defaultModel: "", isolateByDefault: false, maxParallel: 0 },
+    source: "native",
+  }
+}
+
 
 function baseDirOf(data: any) {
   return String((data && data.git && data.git.dir) || (data && data.orchestrator && data.orchestrator.directory) || "")
@@ -344,9 +898,12 @@ async function openViaBridge(context: any, payload: any) {
       else toast(context, "Opened " + baseName(res.path || payload.path) + " in VS Code", "success")
       return
     }
-    toast(context, (res && res.error) || "Could not open in VS Code.", "error")
+    toast(context, (res && res.error) || "Could not open " + baseName(payload.path || "") + ".", "error")
   } catch (err: any) {
-    toast(context, String((err && err.message) || err), "error")
+    if (payload && payload.url) toast(context, "Open in browser: " + String(payload.url), "error")
+    else if (payload && payload.path)
+      toast(context, "Open in editor: " + (payload.base ? String(payload.base).replace(/[\\/]+$/, "") + "\\" : "") + String(payload.path), "error")
+    else toast(context, String((err && err.message) || err), "error")
   }
 }
 
@@ -364,6 +921,9 @@ function openSession(context: any, sessionID: string) {
 function itemClick(context: any, data: any, sectionId: string, item: any) {
   if (!item) return
   switch (sectionId) {
+    case "agents":
+      if (item.id) return openAgentDialog(context, item, data)
+      return
     case "subagents":
       if (item.kind === "session" && item.sessionID) return openSession(context, item.sessionID)
       if (item.id) return openLogDialog(context, item.id, item.title || item.label || "Agent log")
@@ -378,6 +938,7 @@ function itemClick(context: any, data: any, sectionId: string, item: any) {
       if (item.path) return openViaBridge(context, { path: item.path, base: baseDirOf(data) })
       return
     case "modifiedFiles":
+      if (item.sessionID) return openSession(context, item.sessionID)
       if (item.path)
         return openViaBridge(context, {
           path: item.path,
@@ -391,6 +952,65 @@ function itemClick(context: any, data: any, sectionId: string, item: any) {
     default:
       return
   }
+}
+
+// --------------------------------------------------------------- agent dialog
+
+function openAgentDialog(context: any, agent: any, data?: any) {
+  try {
+    context.ui.dialog.show(() => <AgentDialog context={context} agent={agent} data={data} />)
+    context.ui.dialog.set({ size: "large" })
+  } catch (err: any) {
+    toast(context, "Could not open agent: " + String((err && err.message) || err), "error")
+  }
+}
+
+function AgentDialog(props: { context: any; agent: any; data?: any }) {
+  const context = props.context
+  const theme = context.theme
+  const agent = props.agent || {}
+  const custom = agent.origin === "custom"
+  const originText = custom
+    ? "Custom OpenCode agent · " + String(agent.where || "global")
+    : "OpenCode built-in agent"
+  return (
+    <box paddingLeft={3} paddingRight={3} paddingBottom={1} gap={1}>
+      <box flexDirection="row" gap={1}>
+        <text fg={theme.text.base} flexGrow={1} minWidth={0} wrapMode="none" truncate>
+          <b>{String(agent.id || "agent")}</b>
+        </text>
+        <text fg={theme.text.muted} flexShrink={0} onMouseUp={() => context.ui.dialog.clear()}>
+          esc
+        </text>
+      </box>
+      <text fg={custom ? theme.text.feedback.warning.base : theme.text.muted} wrapMode="none" truncate>
+        {originText + (agent.mode ? " · " + String(agent.mode) : "")}
+      </text>
+      <Show when={agent.description} fallback={<text fg={theme.text.muted}>No description.</text>}>
+        <text fg={theme.text.base} wrapMode="word">
+          {String(agent.description)}
+        </text>
+      </Show>
+      <Show when={agent.file}>
+        <text fg={theme.text.faint} wrapMode="word">
+          {String(agent.file)}
+        </text>
+      </Show>
+      <box
+        onMouseUp={() => {
+          try {
+            context.ui.dialog.clear()
+          } catch {
+            /* ignore */
+          }
+          void newAgentFlow(context, props.data, undefined, String(agent.id || ""))
+        }}
+      >
+        <text fg={theme.text.feedback.success.base}>+ Delegate a task to {String(agent.id || "agent")}</text>
+      </box>
+      <text fg={theme.text.muted}>esc close</text>
+    </box>
+  )
 }
 
 // --------------------------------------------------------------- log dialog
@@ -659,85 +1279,58 @@ function BoardDialog(props: { context: any; refresh?: () => void }) {
 
 // --------------------------------------------------------------- new agent
 
-async function newAgentFlow(context: any, data: any, refresh?: () => void) {
-  if (!data || data.ok !== true) {
-    toast(context, "Agent Deck is offline — open the Agent Deck sidebar in VS Code first.", "error")
+async function newAgentFlow(context: any, data: any, refresh?: () => void, presetAgent?: string) {
+  const svc = serviceInfo()
+  if (!svc) {
+    toast(context, "OpenCode service is not reachable yet — try again in a second.", "error")
     return
   }
   try {
+    const folder =
+      (data && data.git && data.git.dir) ||
+      (data && arr(data.folders)[0] && arr(data.folders)[0].path) ||
+      resolveScopeDir(context)
+    const agents = await fetchNativeAgents(svc, folder)
+    let agent = String(presetAgent || "")
+    if (!agent) {
+      if (!agents.length) {
+        toast(context, "No OpenCode agents found.", "error")
+        return
+      }
+      const picked = await context.ui.dialog.select({
+        title: "New agent · OpenCode agent",
+        options: agents.map((a: any) => ({
+          title: (a.origin === "custom" ? "◆ " : "◇ ") + String(a.id || a.label || "agent"),
+          value: a.id || a.label || "build",
+          description:
+            (a.origin === "custom" ? "custom · " + String(a.where || "global") : "default") +
+            (a.description ? " — " + String(a.description) : ""),
+        })),
+        current: agents.some((a: any) => a.id === "build") ? "build" : undefined,
+      })
+      if (picked === undefined) return
+      agent = String(picked)
+    }
+
     const task = await context.ui.dialog.prompt({
-      title: "New agent · Task",
-      description: "What should the worker do?",
+      title: "New agent · " + agent + " · Task",
+      description: "What should this agent do? It runs in its own OpenCode session.",
       placeholder: "Describe the task…",
     })
     if (task === undefined || !String(task).trim()) return
-
-    let role = "feature"
-    const presets = arr(data.presets)
-    if (presets.length) {
-      const picked = await context.ui.dialog.select({
-        title: "New agent · Role",
-        options: presets.map((p: any) => ({
-          title: [p.glyph || "", p.label || p.id || "Agent"].join(" ").trim(),
-          value: p.id || p.label || "feature",
-          description: p.tagline || "",
-        })),
-        current: presets.some((p: any) => p.id === "feature") ? "feature" : undefined,
-      })
-      if (picked === undefined) return
-      role = String(picked)
-    }
-
-    const folders = arr(data.folders).filter((f: any) => f && f.path)
-    if (!folders.length) {
-      toast(context, "No project folder available. Open a folder in VS Code first.", "error")
-      return
-    }
-    const orchDir = String((data.orchestrator && data.orchestrator.directory) || "").toLowerCase()
-    const current =
-      folders.find((f: any) => String(f.path).toLowerCase() === orchDir) ||
-      folders.find((f: any) => f.isGit) ||
-      folders[0]
-    const folder = await context.ui.dialog.select({
-      title: "New agent · Folder",
-      options: folders.map((f: any) => ({
-        title: f.name || baseName(f.path),
-        value: f.path,
-        description: f.path,
-      })),
-      current: current && current.path,
+    const text = String(task).trim()
+    const title = text.split(/\r?\n/)[0].replace(/\s+/g, " ").trim().slice(0, 60) || agent + " task"
+    const created = await apiFetch(svc, "POST", "/api/session", {
+      title,
+      agent,
+      ...(folder ? { location: { directory: folder } } : {}),
+      metadata: { agentDeck: { worker: true, agent, title, task: text, createdAt: Date.now() } },
     })
-    if (folder === undefined) return
-    const selected = folders.find((f: any) => f.path === folder)
-
-    let isolate = Boolean(data.config && data.config.isolateByDefault && selected && selected.isGit)
-    if (selected && selected.isGit) {
-      const answer = await context.ui.dialog.confirm({
-        title: "New agent · Worktree",
-        message: "Run this agent in an isolated git worktree?",
-        label: { confirm: "Isolated worktree", cancel: "Shared folder" },
-      })
-      if (answer === undefined) return
-      isolate = Boolean(answer)
-    }
-
-    await bridgeRequest(
-      "POST",
-      "/api/action",
-      {
-        type: "spawnAgent",
-        payload: {
-          title: "",
-          task: String(task).trim(),
-          role,
-          folder: String(folder),
-          isolate,
-        },
-      },
-      5000,
-    )
-    toast(context, "Agent queued · " + String(task).trim().split(/\r?\n/)[0].slice(0, 80), "success")
-    if (refresh) setTimeout(() => void refresh(), 350)
+    const sid = created && created.data && created.data.id
+    if (!sid) throw new Error("OpenCode did not return a session id.")
+    await apiFetch(svc, "POST", "/api/session/" + encodeURIComponent(String(sid)) + "/prompt", { text }, 8000)
+    toast(context, "Agent started · " + agent + " · " + title, "success")
+    if (refresh) setTimeout(() => void refresh(), 400)
   } catch (err: any) {
     toast(context, String((err && err.message) || err), "error")
   }
@@ -907,6 +1500,33 @@ function textRow(theme: any, glyph: string, text: string, sub: string) {
   )
 }
 
+function agentRow(theme: any, context: any, data: any, item: any) {
+  const custom = item.origin === "custom"
+  const origin = custom ? "custom" : "default"
+  return (
+    <box gap={0} onMouseUp={() => itemClick(context, data, "agents", item)}>
+      <box flexDirection="row" gap={1} minWidth={0}>
+        <text fg={theme.text.muted} flexShrink={0}>
+          {custom ? "◆" : "◇"}
+        </text>
+        <text fg={theme.text.base} wrapMode="none" truncate flexGrow={1} flexShrink={1} minWidth={0}>
+          {String(item.id || item.label || "agent")}
+        </text>
+        <text fg={custom ? theme.text.feedback.warning.base : theme.text.faint} flexShrink={0}>
+          {origin}
+        </text>
+      </box>
+      <Show when={item.description}>
+        <box paddingLeft={2}>
+          <text fg={theme.text.faint} wrapMode="none" truncate>
+            {String(item.description)}
+          </text>
+        </box>
+      </Show>
+    </box>
+  )
+}
+
 function subagentRow(theme: any, context: any, data: any, item: any) {
   const state = item.state || (item.kind === "session" ? "active" : "done")
   const label = item.label || item.title || "agent"
@@ -1012,6 +1632,8 @@ function modifiedRow(theme: any, context: any, data: any, item: any) {
 
 function renderRow(theme: any, context: any, data: any, def: any, item: any) {
   switch (def.id) {
+    case "agents":
+      return agentRow(theme, context, data, item)
     case "subagents":
       return subagentRow(theme, context, data, item)
     case "background":
@@ -1070,7 +1692,7 @@ function Section(props: any) {
             void openSectionMenu(context, props.data(), props.view, props.updateView, def)
           }}
         >
-          <text fg={theme.text.muted}>⋯</text>
+          <text fg={theme.text.muted}>▾</text>
         </box>
       </box>
       <Show when={items().length === 0}>
@@ -1104,16 +1726,36 @@ function Section(props: any) {
 
 // ------------------------------------------------------------- sidebar block
 
+function withNativeAgents(data: any, dir: string) {
+  const base = data || {}
+  let agents = arr(base.sections && base.sections.agents)
+  if (!agents.length) {
+    try {
+      agents = discoverOpencodeAgents(dir)
+    } catch {
+      agents = []
+    }
+  }
+  const sections = Object.assign({}, base.sections || {}, { agents })
+  return Object.assign({}, base, { sections })
+}
+
 function AgentDeckSidebar(props: any) {
   const context = props.context
   const theme = context.theme
+  const [scopeDir, setScopeDir] = createSignal("")
 
   // Tell the shell which session (and therefore project folder) is on screen.
   createEffect(() => {
     const sid = String(props.sessionID || "")
     const dir = resolveScopeDir(context, sid)
+    setScopeDir(dir)
     if (typeof props.onScope === "function") props.onScope(sid, dir)
   })
+
+  // OpenCode agents are discovered natively (no bridge needed), so the Agents
+  // section stays live even while the bridge is offline.
+  const nativeData = createMemo(() => withNativeAgents(props.data(), scopeDir()))
 
   const connected = createMemo(() => {
     const error = props.error()
@@ -1122,9 +1764,9 @@ function AgentDeckSidebar(props: any) {
   })
   const offlineText = createMemo(() => {
     const error = props.error()
-    if (error) return "Offline — open the Agent Deck sidebar in VS Code to connect."
     const data = props.data()
-    if (!data) return "Connecting to Agent Deck…"
+    if (error) return "Starting Agent Deck — waiting for the OpenCode service…"
+    if (!data) return "Loading Agent Deck…"
     return ""
   })
   const hasContent = createMemo(() => {
@@ -1173,7 +1815,7 @@ function AgentDeckSidebar(props: any) {
             fg={theme.text.base}
             flexShrink={0}
             onMouseUp={() => {
-              void newAgentFlow(context, props.data(), props.refresh)
+              void newAgentFlow(context, nativeData(), props.refresh)
             }}
           >
             + New
@@ -1182,10 +1824,10 @@ function AgentDeckSidebar(props: any) {
             fg={theme.text.muted}
             flexShrink={0}
             onMouseUp={() => {
-              void customizeSections(context, props.data() || {}, props.view, props.updateView)
+              void customizeSections(context, nativeData() || {}, props.view, props.updateView)
             }}
           >
-            ⋯
+            ▾
           </text>
         </box>
         <Show when={connected() && orchestrator()}>
@@ -1215,24 +1857,24 @@ function AgentDeckSidebar(props: any) {
         </Show>
         <Show when={connected() && !hasContent()}>
           <text fg={theme.text.muted} wrapMode="word">
-            Bridge connected — open a session in OpenCode or press + New to deploy a worker.
+            No session in this project yet — open a chat or press + New to delegate a task.
           </text>
         </Show>
       </box>
-      <Show when={connected() && hasContent()}>
-        <For each={visibleDefs()}>
-          {(def: any) => (
+      <For each={visibleDefs()}>
+        {(def: any) => (
+          <Show when={def.id === "agents" || (connected() && hasContent())}>
             <Section
               context={context}
               def={def}
-              data={props.data}
+              data={nativeData}
               view={props.view}
               updateView={props.updateView}
               refresh={props.refresh}
             />
-          )}
-        </For>
-      </Show>
+          </Show>
+        )}
+      </For>
     </box>
   )
 }
@@ -1336,37 +1978,38 @@ export default Plugin.define({
     let scopeSession = ""
     let scopeDir = ""
     let lastSummary = ""
+    let agentsCache: any = { dir: "", at: 0, list: [] as any[] }
 
     const refresh = async (dirOverride?: string) => {
       if (stopped) return
       const seq = ++requestSeq
       const dir = typeof dirOverride === "string" ? dirOverride : resolveScopeDir(context, activeSessionID)
       try {
-        const pathname = dir ? "/api/bridge/sidebar?dir=" + encodeURIComponent(dir) : "/api/bridge/sidebar"
-        const next = await bridgeRequest("GET", pathname, undefined, 2500)
+        const svc = serviceInfo()
+        let agents = agentsCache.list
+        if (!agents.length || dir !== agentsCache.dir || Date.now() - agentsCache.at > 15000) {
+          agents = svc ? await fetchNativeAgents(svc, dir) : discoverOpencodeAgents(dir)
+          agentsCache = { dir, at: Date.now(), list: agents }
+        }
+        const next = await fetchNativeSidebar(svc, dir, activeSessionID, agents)
         if (stopped || seq !== requestSeq) return
-        if (next && next.ok === true) {
-          setData(next)
-          setError("")
-          const summary =
-            "poll ok dir=" +
-            (dir || "-") +
-            " alive=" +
-            String(next.alive) +
-            " hasContent=" +
-            String(next.hasContent) +
-            " sections=" +
-            SECTION_DEFS.map((def) => def.id + ":" + sectionItems(next, def.id).length).join(",")
-          if (summary !== lastSummary) {
-            lastSummary = summary
-            debug(summary)
-          }
-        } else {
-          setError("Invalid response from Agent Deck bridge.")
+        setData(next)
+        setError("")
+        const summary =
+          "native dir=" +
+          (dir || "-") +
+          " hasContent=" +
+          String(next.hasContent) +
+          " sections=" +
+          SECTION_DEFS.map((def) => def.id + ":" + sectionItems(next, def.id).length).join(",")
+        if (summary !== lastSummary) {
+          lastSummary = summary
+          debug(summary)
         }
       } catch (err: any) {
         if (stopped || seq !== requestSeq) return
         const message = String((err && err.message) || err)
+        setData(null)
         setError((prev) => {
           if (prev !== message) debug("poll error: " + message)
           return message
@@ -1426,11 +2069,16 @@ export default Plugin.define({
         {
           id: "agent-deck.new-agent",
           title: "Agent Deck: New agent",
-          description: "Deploy a worker through Agent Deck",
+          description: "Delegate a task to an OpenCode agent",
           group: "Agent Deck",
           palette: true,
           slash: { name: "agent-deck" },
-          run: () => newAgentFlow(context, data(), refresh),
+          run: () =>
+            newAgentFlow(
+              context,
+              withNativeAgents(data() || {}, resolveScopeDir(context, activeSessionID)),
+              refresh,
+            ),
         },
         {
           id: "agent-deck.customize",
@@ -1438,7 +2086,13 @@ export default Plugin.define({
           description: "Show or hide the Agent Deck sections in the sidebar",
           group: "Agent Deck",
           palette: true,
-          run: () => customizeSections(context, data() || {}, view, updateView),
+          run: () =>
+            customizeSections(
+              context,
+              withNativeAgents(data() || {}, resolveScopeDir(context, activeSessionID)),
+              view,
+              updateView,
+            ),
         },
         {
           id: "agent-deck.board",
